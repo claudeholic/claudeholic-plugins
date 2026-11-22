@@ -73,7 +73,8 @@ test('a date without a year is never guessed: anywhere in meetings, at a line st
   // the turn of a year: --year sets the uncertain one only; a date with its year is never touched
   const turn = { communication: '10.12.2025: → sent\n20.12: ← invitation\n05.01: ← interview held\n20.12.2025: → thanks' };
   const pp = proposeYears(turn);
-  assert.deepEqual(pp.map((x) => [x.year, x.certain]), [[2025, true], [2026, false]]);
+  // the year from the dated line before: 20.12 → 2025, 05.01 → 2026 (the log runs forward), both sure
+  assert.deepEqual(pp.map((x) => [x.year, x.certain]), [[2025, true], [2026, true]]);
   const out = applyYears(turn, pp, { year: 2026 }).communication;
   assert.equal(out, '10.12.2025: → sent\n20.12.2025: ← invitation\n05.01.2026: ← interview held\n20.12.2025: → thanks');
   assert.equal(proposeYears({ communication: '3.5 roku doświadczenia w 22.5 USD' }).length, 0, 'quantities are not dates');
@@ -128,8 +129,15 @@ test('CLI --fix-dates: proposals, then --apply after a backup (0600); uncertain 
     const db = await openDb({ backend: 'sqlite', path_or_url: 'crek.db' }, { baseDir: d2, create: true });
     await db.init();
     const a = await db.insertJob({ title: 'A', status: 'applied', communication: '20.10.2026: → applied\n18.11: ← call' });
-    const b = await db.insertJob({ title: 'B', status: 'interview', meetings: '25.11 14:00 interview' });
+    // a note opening with a date, no dated line before it, more than ten months before the row last
+    // changed: no sure year
+    const b = await db.insertJob({ title: 'B', status: 'interview', notes: '15.12: ← old call' });
     await db.close();
+    const { DatabaseSync } = await import('node:sqlite');
+    const raw = new DatabaseSync(join(d2, 'crek.db'));
+    raw.prepare('UPDATE jobs SET updated_at = ?, found_at = ? WHERE id = ?').run('2026-11-22 10:00:00', '2026-10-01 10:00:00', b);
+    raw.prepare('UPDATE jobs SET updated_at = ?, found_at = ? WHERE id = ?').run('2026-11-22 10:00:00', '2026-10-01 10:00:00', a);
+    raw.close();
     const run = (...x) => spawnSync(process.execPath, [SCRIPT, '--config', cfgPath, '--fix-dates', ...x], { encoding: 'utf8' });
     const list = JSON.parse(run('--json').stdout).rows;
     assert.deepEqual(list.map((r) => r.id).sort(), [a, b].sort());
@@ -141,10 +149,10 @@ test('CLI --fix-dates: proposals, then --apply after a backup (0600); uncertain 
     const f = readdirSync(bdir).find((x) => x.startsWith('dates.'));
     assert.equal(statSync(join(bdir, f)).mode & 0o777, 0o600);
     assert.equal(JSON.parse(readFileSync(join(bdir, f), 'utf8')).find((r) => r.id === a).communication, '20.10.2026: → applied\n18.11: ← call');
-    assert.equal(run('--apply', String(b), '--year', `${b}=2026`, '--confirmed').status, 0);
+    assert.equal(run('--apply', String(b), '--year', `${b}=2025`, '--confirmed').status, 0);
     const db2 = await openDb({ backend: 'sqlite', path_or_url: 'crek.db' }, { baseDir: d2 });
     assert.equal((await db2.getJob(a)).communication, '20.10.2026: → applied\n18.11.2026: ← call');
-    assert.equal((await db2.getJob(b)).meetings, '25.11.2026 14:00 interview');
+    assert.equal((await db2.getJob(b)).notes, '15.12.2025: ← old call');
     await db2.close();
   } finally { rmSync(d2, { recursive: true, force: true }); }
 });

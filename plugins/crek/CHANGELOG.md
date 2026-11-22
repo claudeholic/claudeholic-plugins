@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.13.1 — 2026-11-22
+
+- **Dates in the logs, one definition** (`assets/crek-dates.mjs`, used by `crek-silence.mjs` for the
+  silence count and `--fix-dates`). A date without a year is only a day and a two-digit month
+  standing on its own — never a decimal, a version, an amount or an address ("Fable 5.2",
+  "10.5-11.7k", "150.11 PLN", "1.11.6", "Python 3.11", "10.10.1.1"); a range "27.08-26.09" gives both
+  ends. A tested run of 1.13.0's `--fix-dates` on a real pipeline (nothing written) read such
+  numbers as dates and moved past dates into the next year.
+- **The year of a date without one comes from its context**: the entry date of its own line
+  ("03.11.2026: … skan 30.10"), else the entry date of an earlier line of the same log (a date that
+  opens a line is the next entry: on or after the one before), else the row's `updated_at`. A date
+  lies in the past of that moment, or at most 45 days after it; up to 92 days only when announced
+  (in `meetings`, or after "meeting", "deadline", "do", "odezwiemy się po" …). A full date further
+  in a line is content, not the moment of writing. The year is certain unless the date is more
+  than two weeks ahead with nothing announcing it, or more than ten months before the row last
+  changed. On the same pipeline: 1055 proposals, 1054 certain, 1 uncertain, all in the right year
+  (1.13.0: 928, none certain, 59 of them outside 2026). A date with its year is never touched.
+- Upgrade step for 1.13.1 (`migrations.json`): run `--fix-dates` again; anyone who applied 1.13.0's
+  proposals restores the fields from `tmp/crek-backups/dates.<date>.json` first.
+- New tests `dates.test.mjs`; `silence.test.mjs` follows.
+
 ## 1.13.0 — 2026-11-21
 
 ### Upgrading to 1.13.0

@@ -38,6 +38,7 @@
  */
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { pruneBackups } from './crek-migrations.mjs';
+import { logDates, yearlessDates, yearFor, withYear } from './crek-dates.mjs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDb, openDb, DbError } from './crek-db.mjs';
@@ -59,43 +60,26 @@ const iso = (y, m, d) => {
   return dt.getUTCFullYear() === +y && dt.getUTCMonth() === +m - 1 && dt.getUTCDate() === +d ? dt.toISOString().slice(0, 10) : null;
 };
 
-const FULL_DMY = /(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)/g;
-const FULL_ISO = /(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?!\d)/g;
-/**
- * A date without a year: "DD.MM" not glued to other digits or dots, not followed by a year. At the
- * start of a line it is a date when a colon, a direction mark, a dash, a time or the end follows
- * ("18.11: call", "25.11 14:00 interview") — never "3.11 Python"; inside a line (meetings, and the
- * proposals of --fix-dates) any such pair that is not a quantity ("3.5 roku", "22.5 USD").
- */
-const YEARLESS = /(?<![\d.,:/])(\d{1,2})\.(\d{1,2})(?![.\d,])/g;
-const LINE_START = /^\s*(?:[-*•]\s*)?(\d{1,2})\.(\d{1,2})(?![.\d])(?=\s*(?::|→|←|↻|[-–—]|\d{1,2}[:.]\d{2}|$))/;
-const QUANTITY = /^\s*(?:%|roku|lat[a]?|years?|yrs?|months?|miesi|k\b|tys|zł|pln|usd|eur|gbp|€|\$|h\b|godz|hr\b|x\b)/i;
-
-/** Every full date written in a text (with its year), as YYYY-MM-DD. */
-export function logDates(text) {
-  const out = [];
-  const s = String(text ?? '');
-  for (const m of s.matchAll(FULL_DMY)) { const d = iso(m[3], m[2], m[1]); if (d) out.push(d); }
-  for (const m of s.matchAll(FULL_ISO)) { const d = iso(m[1], m[2], m[3]); if (d) out.push(d); }
-  return out;
-}
-
 const validDM = (d, m) => Number(m) >= 1 && Number(m) <= 12 && Number(d) >= 1 && Number(d) <= 31;
+const LINE_HEAD = /^\s*(?:[-*•]\s*)?$/;
+
+export { logDates };
 
 /**
- * Dates without a year in a log: [{line, index, at, day, month, start}] — `start` when the date opens
- * the line (the log's own date), else a date inside it; with `anywhere: false` only the first kind.
+ * Dates without a year in a log (crek-dates.mjs decides what is a date): [{line, index, at, len,
+ * day, month, start}] — `start` when the date opens the line (the log's own date); with
+ * `anywhere: false` only those.
  */
 export function undatedLines(text, { anywhere = false } = {}) {
   const out = [];
   String(text ?? '').split('\n').forEach((line, index) => {
-    const m = LINE_START.exec(line);
-    if (m && validDM(m[1], m[2])) out.push({ line, index, at: line.indexOf(`${m[1]}.${m[2]}`), day: Number(m[1]), month: Number(m[2]), start: true });
-    if (!anywhere) return;
-    for (const x of line.matchAll(YEARLESS)) {
-      if (m && x.index === line.indexOf(`${m[1]}.${m[2]}`)) continue;
-      if (!validDM(x[1], x[2]) || QUANTITY.test(line.slice(x.index + x[0].length))) continue;
-      out.push({ line, index, at: x.index, day: Number(x[1]), month: Number(x[2]), start: false });
+    for (const d of yearlessDates(line)) {
+      // A date opening the line is the log's own date only when a colon, a direction mark, a dash,
+      // a time or the end follows ("18.11: call", "25.11 14:00 …") — "3.11 Python" is no date.
+      const start = LINE_HEAD.test(line.slice(0, d.at));
+      if (start && !/^\s*(?::|→|←|↻|[-–—]|\d{1,2}[:.]\d{2}|$)/.test(line.slice(d.at + d.len))) continue;
+      if (!start && !anywhere) continue;
+      if (validDM(d.day, d.month)) out.push({ line, index, at: d.at, len: d.len, day: d.day, month: d.month, start });
     }
   });
   return out;
@@ -155,43 +139,33 @@ export function silenceOf(job, { days = DEFAULT_DAYS, today }) {
 }
 
 /**
- * Years for the year-less dates of one row (only those: a date with its year is never touched):
- * per field, each gets the year of the nearest dated line before it (certain when that date is not
- * later in the year — the log runs forward), else the nearest after it (certain when not earlier),
- * else found_at's year (uncertain). A date inside a line is always uncertain (it may be a number).
- * Returns [{field, index, at, line, day, month, year, certain, start, fixed}].
+ * Years for the dates without a year of one row (only those: a date with its year is never
+ * touched), from their context (crek-dates.mjs yearFor): a full date in the same line, else the
+ * nearest one on an earlier line of the same log, else the row's updated_at — certain from the
+ * first two, from the row only when the date also falls after found_at.
+ * Returns [{field, index, at, len, line, day, month, year, certain, from, start, fixed}].
  */
 export function proposeYears(job) {
   const out = [];
-  const foundYear = Number(String(job.found_at ?? job.updated_at ?? '').slice(0, 4)) || null;
   for (const field of ['communication', 'meetings', 'notes']) {
     const lines = String(job[field] ?? '').split('\n');
-    const dated = lines.map((l) => logDates(l)[0] ?? null);
     for (const u of undatedLines(job[field], { anywhere: true })) {
-      const md = `${String(u.month).padStart(2, '0')}-${String(u.day).padStart(2, '0')}`;
-      let year = null;
-      let certain = false;
-      for (let i = u.index - 1; i >= 0 && year == null; i--) if (dated[i]) { year = Number(dated[i].slice(0, 4)); certain = dated[i].slice(5) <= md; if (!certain) year += 1; }
-      if (year == null) for (let i = u.index + 1; i < lines.length && year == null; i++) if (dated[i]) { year = Number(dated[i].slice(0, 4)); certain = dated[i].slice(5) >= md; if (!certain) year -= 1; }
-      if (year == null) { year = foundYear; certain = false; }
-      if (!u.start) certain = false;
-      out.push({ field, index: u.index, at: u.at, line: u.line, day: u.day, month: u.month, year, certain, start: u.start,
-        fixed: year ? withYear(u.line, u, year) : null });
+      const y = yearFor(u, { line: u.line, earlier: lines.slice(0, u.index), updatedAt: job.updated_at ?? job.found_at, field });
+      out.push({ field, index: u.index, at: u.at, len: u.len, line: u.line, day: u.day, month: u.month, year: y.year, certain: y.certain,
+        from: y.from, start: u.start, fixed: y.year ? withYear(u.line, u, y.year) : null });
     }
+  }
+  // Several dates in one line: show the line with every proposal of it applied.
+  for (const p of out) {
+    const same = out.filter((q) => q.field === p.field && q.index === p.index).sort((a, b) => b.at - a.at);
+    if (same.length > 1 && same.every((q) => q.year)) p.fixed = same.reduce((l, q) => withYear(l, q, q.year), p.line);
   }
   return out;
 }
 
-/** The line with one year-less date (at its position) given a year. */
-function withYear(line, u, year) {
-  const at = u.at;
-  const len = line.slice(at).match(/^\d{1,2}\.\d{1,2}/)[0].length;
-  return `${line.slice(0, at)}${String(u.day).padStart(2, '0')}.${String(u.month).padStart(2, '0')}.${year}${line.slice(at + len)}`;
-}
-
 /**
  * The row's fields with the proposals applied. `year` (from --year) is used only for the uncertain
- * proposals: a year the script was sure of is never replaced, a date with a year never touched.
+ * proposals: a year from the context is never replaced, a date with a year never touched.
  */
 export function applyYears(job, proposals, { year = null } = {}) {
   const fields = {};
@@ -318,7 +292,7 @@ async function fixDates(pipe, opt, cfg) {
   const all = await pipe.listJobs();
   const rows = all.map((j) => ({ job: j, proposals: proposeYears(j) })).filter((r) => r.proposals.length);
   if (!opt.apply) {
-    const out = rows.map(({ job, proposals }) => ({ id: Number(job.id), title: job.title, proposals: proposals.map(({ field, line, year, certain, fixed }) => ({ field, line, year, certain, fixed })) }));
+    const out = rows.map(({ job, proposals }) => ({ id: Number(job.id), title: job.title, proposals: proposals.map(({ field, line, year, certain, from, fixed }) => ({ field, line, year, certain, from, fixed })) }));
     if (opt.json) { console.log(JSON.stringify({ rows: out }, null, 1)); return; }
     if (!out.length) { console.log('no dates without a year'); return; }
     for (const r of out) for (const p of r.proposals) console.log(`#${r.id} | ${p.field} | ${p.certain ? 'certain  ' : 'UNSURE   '} | ${p.line.trim()} → ${p.fixed?.trim() ?? '(no year to propose — --year ' + r.id + '=YYYY)'}`);

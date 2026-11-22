@@ -384,8 +384,11 @@ one line per row: `#812 Contoso — SRE: <the note>`. With `keep` nothing is cha
 listed there as quiet for so many days. Rows closed for silence before crek 1.13 stay as they are.
 
 **Dates without a year** (older logs: `18.11: call`) are never guessed. `crek-silence.mjs --config
-crek.config.json --fix-dates` proposes a year for each from the row itself (the dated lines around
-it, else `found_at`) and marks the ones it is unsure of; show them to the user, then
+crek.config.json --fix-dates` proposes a year for each from its context — the entry date of its own
+line ("03.11.2026: … (skan 30.10)"), else of an earlier line, else the row's `updated_at` — a date
+lying in the past of that moment (or a little after it; further only when announced: a meeting,
+"odezwiemy się po …"), and marks the ones it is unsure of; numbers are never dates ("5.2", "10.5k",
+"150.11 PLN", "Python 3.11"), a range gives both ends; show them to the user, then
 `--fix-dates --apply <ids> [--year <id>=YYYY] --confirmed` writes them, after saving the fields as
 they were into `tmp/crek-backups/dates.<date>.json` (0600). A one-time step of the 1.13 upgrade.
 

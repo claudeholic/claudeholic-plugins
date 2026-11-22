@@ -331,8 +331,8 @@
             "pl": "Dopisz rok do dat bez roku w starszych wpisach"
           },
           "do": {
-            "en": "From 1.13 every date in communication, meetings and notes has its year, and no script guesses one: a row with a year-less date (\"18.11: call\") is never closed for silence. The command lists such dates with a proposed year (from the row's dated lines around it, else found_at), certain or unsure; show the list to the user, then --fix-dates --apply <ids> [--year <id>=YYYY] --confirmed writes them, after a backup of the fields into tmp/crek-backups/dates.<date>.json. Communication lines written from now on carry → (ours) or ← (theirs); older lines are left as they are.",
-            "pl": "Od 1.13 każda data w communication, meetings i notes ma rok, a żaden skrypt go nie zgaduje: wiersz z datą bez roku („18.11: telefon”) nigdy nie zostanie zamknięty z powodu ciszy. Polecenie wypisuje takie daty z proponowanym rokiem (z datowanych linii wokół, inaczej z found_at), pewnym albo niepewnym; pokaż listę użytkownikowi, potem --fix-dates --apply <id> [--year <id>=RRRR] --confirmed zapisze je, po kopii pól do tmp/crek-backups/dates.<data>.json. Nowe linie communication mają → (nasze) albo ← (drugiej strony); starych nie zmieniamy."
+            "en": "From 1.13 every date in communication, meetings and notes has its year, and no script guesses one: a row with a year-less date (\"18.11: call\") is never closed for silence. The command lists such dates with a year from its context (the entry date of its line, else of an earlier line, else the row's updated_at), certain or unsure; show the list to the user, then --fix-dates --apply <ids> [--year <id>=YYYY] --confirmed writes them, after a backup of the fields into tmp/crek-backups/dates.<date>.json. Communication lines written from now on carry → (ours) or ← (theirs); older lines are left as they are.",
+            "pl": "Od 1.13 każda data w communication, meetings i notes ma rok, a żaden skrypt go nie zgaduje: wiersz z datą bez roku („18.11: telefon”) nigdy nie zostanie zamknięty z powodu ciszy. Polecenie wypisuje takie daty z rokiem z kontekstu (data wpisu tej linii, inaczej wcześniejszej, inaczej updated_at wiersza), pewnym albo niepewnym; pokaż listę użytkownikowi, potem --fix-dates --apply <id> [--year <id>=RRRR] --confirmed zapisze je, po kopii pól do tmp/crek-backups/dates.<data>.json. Nowe linie communication mają → (nasze) albo ← (drugiej strony); starych nie zmieniamy."
           }
         },
         {
@@ -390,6 +390,25 @@
           "do": {
             "en": "A scan now starts a cheap comparing agent (crek:comparer) for likely repeats, on haiku unless agents.roles.comparer names another model; agents.model does not change it. Nothing to set.",
             "pl": "Skan uruchamia teraz taniego agenta porównującego (crek:comparer) dla prawdopodobnych powtórek, na haiku, chyba że agents.roles.comparer wskazuje inny model; agents.model go nie zmienia. Nic do ustawienia."
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.13.1",
+      "steps": [
+        {
+          "id": "fix-dates-again",
+          "kind": "one_time",
+          "required": false,
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-silence.mjs\" --config crek.config.json --fix-dates",
+          "title": {
+            "en": "Dates without a year: the proposals of 1.13.0 were wrong — look again",
+            "pl": "Daty bez roku: propozycje 1.13.0 były błędne — sprawdź ponownie"
+          },
+          "do": {
+            "en": "crek 1.13.0's --fix-dates read numbers as dates (\"5.2\", \"10.5-11.7k\") and could move past dates into the next year. If you applied its proposals (--fix-dates --apply), restore the fields from tmp/crek-backups/dates.<date>.json next to the config (it holds every changed field as it was) before anything else. Then run the command: 1.13.1 reads only real dates and takes their year from the line's own entry date, an earlier entry or the row; show the list to the user and apply only on their word.",
+            "pl": "--fix-dates z crek 1.13.0 brał liczby za daty („5.2”, „10.5-11.7k”) i mógł przenosić przeszłe daty na przyszły rok. Jeśli zastosowano jego propozycje (--fix-dates --apply), najpierw przywróć pola z tmp/crek-backups/dates.<data>.json obok configu (trzyma każde zmienione pole sprzed zmiany). Potem uruchom polecenie: 1.13.1 czyta tylko prawdziwe daty i bierze rok z daty wpisu tej linii, wcześniejszego wpisu albo wiersza; pokaż listę użytkownikowi i zapisz tylko za jego zgodą."
           }
         }
       ]
