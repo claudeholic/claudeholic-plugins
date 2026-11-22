@@ -113,6 +113,11 @@ export function browserProblems(cfg) {
         }
         if (x.may_start && !x.start_command) warnings.push(`${at}.may_start is true but there is no start_command`);
         if (x.type === 'chrome-shared' && x.start_command) warnings.push(`${at}: chrome-shared starts its browser itself — start_command is ignored`);
+        // 1.13: forms run in CREK's work window of the shared profile, never in an isolatedContext —
+        // a note telling the agents otherwise contradicts the skills and is read by them.
+        if (x.type === 'chrome-shared' && /isolated\s*context|isolatedContext/i.test(String(x.notes ?? ''))) {
+          warnings.push(`${at}.notes mentions isolatedContext — since CREK 1.13 forms, login boards and CV previews run in the work window of the shared profile (assets/crek-window.mjs) and a scan in its own window; update the note`);
+        }
       });
       if (list.filter((x) => obj(x)?.type === 'chrome-shared').length > 1) errors.push('browser.browsers lists chrome-shared more than once');
       if (list.length && list.every((x) => obj(x)?.enabled === false)) warnings.push('every entry in browser.browsers is disabled — no browser to work in');

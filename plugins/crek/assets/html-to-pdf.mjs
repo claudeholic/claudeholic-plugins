@@ -3,7 +3,18 @@
 /**
  * html-to-pdf — render a local HTML file to PDF using the Chrome that is already running.
  *
- *   node html-to-pdf.mjs <input.html> [output.pdf] [--port N]
+ *   node html-to-pdf.mjs <input.html> [output.pdf] [--port N] [--config crek.config.json --job ID]
+ *
+ * With --config (the way every tailored CV is built): BEFORE anything talks to the browser, the
+ * visible text of the HTML is checked against the forbid phrases of cv.rules (crek-cv-check.mjs) —
+ * a hit means no PDF, the hits listed, exit 1; a cv.rules entry that cannot be checked, or a missing
+ * cv.master, exit 2. After printing, crek-build.json is written next to the PDF: the stamp tying the
+ * file to the check, to the master CV it was built from, to the rules and to job --job (cv_dir is the
+ * name of the HTML's directory). Without --config it prints as before, with a warning: the CV was not
+ * checked and has no stamp, so crek-cv-check --upload refuses it.
+ *
+ * Whatever the options, a directory whose stamp says the CV was sent is the archive of what went
+ * out: nothing is printed over it (exit 4) — build a new CV in a new directory.
  *
  * Why not `google-chrome --headless --print-to-pdf`: that spawns a second browser and depends
  * on the binary being installed under one particular name (google-chrome, chromium,
@@ -20,27 +31,43 @@
  *
  * Requires Node >= 22 (built-in WebSocket).
  */
-import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { resolve, basename } from 'node:path';
-import { PORTS, findPort, openTab, closeTab, connect } from './crek-cdp.mjs';
+import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { resolve, basename, dirname, join } from 'node:path';
+import { PORTS, findPort, closeTab, connect } from './crek-cdp.mjs';
+import { openWorkTab } from './crek-window.mjs';
+import { STAMP_NAME, readStamp, checkBuild, finishStamp } from './crek-cv-check.mjs';
+import { cvMasterProblems } from './crek-cv-master.mjs';
 import { pathToFileURL } from 'node:url';
 
 function usage(msg) {
   if (msg) console.error(`error: ${msg}`);
-  console.error('usage: node html-to-pdf.mjs <input.html> [output.pdf] [--port N]');
+  console.error('usage: node html-to-pdf.mjs <input.html> [output.pdf] [--port N] [--config crek.config.json --job ID|general]');
   process.exit(2);
 }
 
 const args = process.argv.slice(2);
 let port = null;
+let configPath = null;
+let jobId = null;
 const positional = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--port') { port = Number(args[++i]); continue; }
+  if (args[i] === '--config' || args[i] === '--job') {
+    const v = args[++i];
+    if (v === undefined || v.startsWith('--')) usage(`${args[i - 1]} needs a value`);
+    if (args[i - 1] === '--config') configPath = resolve(v); else jobId = v;
+    continue;
+  }
   positional.push(args[i]);
 }
 if (positional.length < 1) usage('missing input file');
 if (port !== null && !Number.isInteger(port)) usage('--port takes a port number');
+if (jobId !== null && !configPath) usage('--job goes with --config');
+// A CV is built for one posting (no base variants since 1.13): the stamp names it — a pipeline row
+// id, or "general" for a CV not meant for a posting (a recruiter's request, a profile), built in a
+// directory of its own (General_YYYYMMDD) and checked and stamped the same way.
+if (configPath && (jobId === null || !/^(\d+|general)$/.test(jobId))) usage('--config goes with --job <the pipeline row id> (or --job general for a CV not meant for one posting)');
 
 const input = resolve(positional[0]);
 // Default output: the input with .html / .htm replaced by .pdf, or ".pdf" appended to any other
@@ -49,12 +76,67 @@ const output = resolve(positional[1] ?? (/\.html?$/i.test(input) ? input.replace
 if (output === input) usage('the output would overwrite the input — give another output name');
 try { readFileSync(input); } catch { usage(`cannot read ${input}`); }
 
+// The directory of a CV that was sent is the archive of what went out — never print over it.
+try {
+  const prior = readStamp(join(dirname(output), STAMP_NAME));
+  if (prior?.sent_at) {
+    console.error(`error: the CV in ${dirname(output)} was sent (${prior.sent_at}) — that directory is the archive of what went out; `
+      + 'build the new CV in a new directory (e.g. with a "b" suffix) instead');
+    process.exit(4);
+  }
+} catch (err) { console.error(`warning: ${err.message}`); }
+
+// The content gate — before any connection to the browser.
+let gate = null;
+if (configPath) {
+  try {
+    gate = checkBuild({ configPath, htmlPath: input, jobId });
+  } catch (err) {
+    console.error(`error: ${err.message}`);
+    process.exit(2);
+  }
+  if (gate.hits.length) {
+    console.error(`REFUSED: ${gate.hits.length} forbidden phrase(s) from cv.rules in the visible text of ${basename(input)} — no PDF written:`);
+    for (const h of gate.hits) console.error(`  HIT  rule ${h.rule_index} (${h.pattern}): "${h.match}" — ${h.context}\n       rule: ${h.rule}`);
+    console.error('Rewrite those passages from the master CV and rebuild.');
+    process.exit(1);
+  }
+  if (jobId === null) console.error('warning: no --job — the stamp names no job, so crek-cv-check --upload refuses this PDF; rebuild with --job <id> for an application');
+  if (basename(output) !== gate.names.file) console.error(`warning: the PDF is named ${basename(output)}, not ${gate.names.file} — upload it under the neutral name`);
+  for (const w of cvMasterProblems(gate.cfg, gate.configDir).warnings) console.error(`warning: ${w}`);
+} else {
+  console.error('warning: no --config — this CV was NOT checked against cv.rules and gets no crek-build.json stamp, '
+    + 'so it cannot be uploaded (crek-cv-check --upload refuses it); pass --config <crek.config.json> --job <id>');
+}
+
 const found = await findPort(port);
 if (!found) {
+  // The fallback: the browser binary of browser.pdf_command, headless — through the same gate
+  // (above) and with the same stamp, so its PDF can be uploaded too.
+  const cmd = gate?.cfg?.browser?.pdf_command;
+  if (gate && typeof cmd === 'string' && cmd.trim()) {
+    // Words as a shell would split them, quotes kept together ("/Applications/Google Chrome.app/…").
+    const parts = [...cmd.trim().matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+    // An old PDF of an earlier build must not pass for this one: remove it first.
+    try { unlinkSync(output); } catch { /* none */ }
+    const r = spawnSync(parts[0], [...parts.slice(1), '--headless', '--disable-gpu', '--no-pdf-header-footer',
+      `--print-to-pdf=${output}`, pathToFileURL(input).href], { encoding: 'utf8', timeout: 120000 });
+    if (r.error || r.status !== 0 || !existsSync(output)) {
+      console.error(`error: no chrome-shared port answered, and browser.pdf_command (${parts[0]}) failed: ${r.error?.message ?? String(r.stderr || r.status).trim().split('\n').slice(-1)[0]}`);
+      process.exit(1);
+    }
+    const warning = fixTitle(output);
+    if (warning) console.error(`warning: ${warning}`);
+    console.log(`OK: ${basename(output)} via browser.pdf_command (${parts[0]}, headless) — chrome-shared did not answer`);
+    const stampPath = finishStamp(gate.stamp, output);
+    console.log(`stamp: ${stampPath} (job ${gate.stamp.job_id ?? '-'}, ${gate.entries.length} forbid pattern(s) checked, 0 hits)`);
+    process.exit(0);
+  }
   console.error(
     'error: no Chrome debugging port responded' +
     (port ? ` on ${port}` : ` (tried ${PORTS.join(', ')})`) + '.\n' +
-    'Is the chrome-shared plugin running? Start it by opening any page through it, or pass --port.');
+    'Is the chrome-shared plugin running? Start it by opening any page through it, or pass --port'
+    + (gate ? '; or set browser.pdf_command in the config (the fallback runs it headless, with the same check and stamp).' : '.'));
   process.exit(1);
 }
 
@@ -85,12 +167,14 @@ function fixTitle(file) {
   }
 }
 
-// Open the file in a fresh tab; everything after this point runs inside try/finally, so the tab is
-// closed whatever fails (the WebSocket connection included).
+// Open the file in a fresh tab of CREK's work window, in the background (crek-window.mjs) — never in
+// front of the user, never in the batch window; everything after this point runs inside
+// try/finally, so the tab is closed whatever fails (the WebSocket connection included).
 let target;
 try {
   // A real file URL: "#", "?" or "%" in a directory name must not cut the path short.
-  target = await openTab(found.port, pathToFileURL(input).href);
+  target = await openWorkTab(found.port, pathToFileURL(input).href);
+  for (const w of target.warnings) console.error(`warning: ${w}`);
 } catch (err) {
   console.error(`error: ${err.message}`);
   process.exit(1);
@@ -101,8 +185,8 @@ try {
   page = await connect(target.webSocketDebuggerUrl);
   const loaded = new Promise((ok) => page.on('Page.loadEventFired', ok));
   await page.send('Page.enable');
-  // The tab was created with the URL already set, so the load event may have fired before we
-  // attached. Reload to get a deterministic signal.
+  // The tab was navigated to the file before we attached, so the load event may have fired
+  // already. Reload to get a deterministic signal.
   await page.send('Page.reload', { ignoreCache: true });
   await Promise.race([
     loaded,
@@ -132,6 +216,11 @@ try {
 
   const kb = Math.round(Buffer.from(data, 'base64').length / 1024);
   console.log(`OK: ${basename(output)} (${kb} KB) via ${found.browser} on port ${found.port}`);
+  // The stamp — after the Title fix, so its SHA-256 is the file's final one.
+  if (gate) {
+    const stampPath = finishStamp(gate.stamp, output);
+    console.log(`stamp: ${stampPath} (job ${gate.stamp.job_id ?? '-'}, ${gate.entries.length} forbid pattern(s) checked, 0 hits)`);
+  }
 } catch (err) {
   console.error(`error: ${err.message}`);
   process.exitCode = 1;

@@ -1,0 +1,398 @@
+{
+  "format": 1,
+  "about": "What a user has to do, set or decide when moving to a CREK version. crek-config-check.mjs lists the steps of every version newer than the config's crek_version (no crek_version: a config from before 1.13.0) up to the plugin's own, each marked done (checked automatically), todo, check (cannot be checked by the script) or n/a (does not apply to this config). A skill first backs up the config and a sqlite database (crek-config-check.mjs --backup, <config dir>/tmp/crek-backups/, 0600), presents them, does each on the user's word, asks the questions (never guesses the answers) and then sets crek_version (crek-config-check.mjs --mark-migrated). Kinds: config — a field changed, renamed or removed; decision — a new setting only the user can choose, asked with the interview's question (i18n question.*); database — the user's database; server — the http-api server; one_time — a proposal, not a must; info — nothing to do unless the user wants it. Conditions (when, done_when): {absent: path}, {present: path}, {equals: {path, value}}, {in: {path, values}}, {any_item_has: {path, key}}, {none_matches: {path, regex}}, {inventory_current: true}, {all: [...]}, {any: [...]}, {not: {...}}; a path is dotted, * stands for every item of an array.",
+  "versions": [
+    {
+      "version": "1.13.0",
+      "steps": [
+        {
+          "id": "cv-build-template-removed",
+          "kind": "config",
+          "required": true,
+          "path": "cv.build_template",
+          "when": {
+            "present": "cv.build_template"
+          },
+          "done_when": {
+            "absent": "cv.build_template"
+          },
+          "title": {
+            "en": "Remove cv.build_template",
+            "pl": "Usuń cv.build_template"
+          },
+          "do": {
+            "en": "Delete cv.build_template from crek.config.json. Every CV is now built anew from the plugin's template (assets/cv-template/build_cv.py) and the master CV; the directories in cv.dir are the archive of what was sent, never a starting point. Nothing replaces the field.",
+            "pl": "Usuń cv.build_template z crek.config.json. Każde CV powstaje teraz od nowa z szablonu pluginu (assets/cv-template/build_cv.py) i CV głównego; katalogi w cv.dir to archiwum wysłanych CV, nigdy punkt wyjścia. Pole nie ma następcy."
+          }
+        },
+        {
+          "id": "pipeline-silence",
+          "kind": "decision",
+          "required": true,
+          "path": "pipeline.silence_status",
+          "also": [
+            "pipeline.silence_after_days"
+          ],
+          "from": "pipeline.silence_means",
+          "default": {
+            "silence_after_days": 21,
+            "silence_status": "keep"
+          },
+          "question": "question.silence",
+          "done_when": {
+            "all": [
+              {
+                "absent": "pipeline.silence_means"
+              },
+              {
+                "present": "pipeline.silence_status"
+              }
+            ]
+          },
+          "title": {
+            "en": "Silence: pipeline.silence_after_days and pipeline.silence_status replace pipeline.silence_means",
+            "pl": "Cisza: pipeline.silence_after_days i pipeline.silence_status zastępują pipeline.silence_means"
+          },
+          "do": {
+            "en": "Ask the question, write pipeline.silence_after_days (a number of days, 21 when not set) and pipeline.silence_status (rejected, closed or keep — keep when not set), then delete pipeline.silence_means. An old value as a hint: silence_means \"pending\" was keep; \"rejection\" did not change any status, so ask between rejected and closed. Rows closed for silence before 1.13 stay as they are. From now on reviews run assets/crek-silence.mjs.",
+            "pl": "Zadaj pytanie, wpisz pipeline.silence_after_days (liczba dni, bez ustawienia 21) i pipeline.silence_status (rejected, closed albo keep — bez ustawienia keep), potem usuń pipeline.silence_means. Stara wartość jako podpowiedź: silence_means \"pending\" to keep; \"rejection\" nie zmieniało statusu, więc zapytaj o wybór między rejected a closed. Wiersze zamknięte z powodu ciszy przed 1.13 zostają, jak są. Od teraz przeglądy uruchamiają assets/crek-silence.mjs."
+          }
+        },
+        {
+          "id": "cv-language",
+          "kind": "decision",
+          "required": true,
+          "path": "cv.language",
+          "default": "en",
+          "question": "question.cv_language",
+          "done_when": {
+            "present": "cv.language"
+          },
+          "title": {
+            "en": "The language of the CVs: cv.language",
+            "pl": "Język CV: cv.language"
+          },
+          "do": {
+            "en": "Ask the question and write cv.language: a language code (\"en\", \"pl\", …) — every CV in that language, the competence table's labels included; \"posting\" — the posting's language; \"ask\" — ask for each posting. Not set means \"en\". Required for a config from before 1.13: until then CVs followed the posting or the master CV, and \"en\" when not set would switch a Polish CV to English without asking.",
+            "pl": "Zadaj pytanie i wpisz cv.language: kod języka (\"en\", \"pl\", …) — każde CV w tym języku, łącznie z etykietami tabeli kompetencji; \"posting\" — język ogłoszenia; \"ask\" — pytaj przy każdej ofercie. Bez ustawienia \"en\". Obowiązkowe dla configu sprzed 1.13: wcześniej CV szło za ogłoszeniem albo CV głównym, a \"en\" bez ustawienia zmieniłoby polskie CV na angielskie bez pytania."
+          }
+        },
+        {
+          "id": "cv-master-source",
+          "kind": "decision",
+          "required": false,
+          "path": "cv.master_source",
+          "question": "question.cv_master_source",
+          "done_when": {
+            "present": "cv.master_source"
+          },
+          "title": {
+            "en": "Where the master CV is edited: cv.master_source",
+            "pl": "Gdzie edytowane jest CV główne: cv.master_source"
+          },
+          "do": {
+            "en": "Ask the question. A .doc / .docx / .odt file: write its path (absolute or relative to crek.config.json) into cv.master_source; then node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-cv-master.mjs\" status --config crek.config.json says whether the PDF (cv.master) is older, and export --write-master renders it anew (on the user's yes). Only the PDF: leave the field out.",
+            "pl": "Zadaj pytanie. Plik .doc / .docx / .odt: wpisz jego ścieżkę (bezwzględną albo względem crek.config.json) do cv.master_source; potem node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-cv-master.mjs\" status --config crek.config.json powie, czy PDF (cv.master) jest starszy, a export --write-master wygeneruje go od nowa (za zgodą użytkownika). Tylko PDF: pole pomijamy."
+          }
+        },
+        {
+          "id": "cv-photo",
+          "kind": "decision",
+          "required": false,
+          "path": "cv.photo",
+          "question": "question.cv_photo",
+          "done_when": {
+            "present": "cv.photo"
+          },
+          "title": {
+            "en": "A photo for the CVs: cv.photo",
+            "pl": "Zdjęcie do CV: cv.photo"
+          },
+          "do": {
+            "en": "Ask the question. Yes: write the JPEG's path into cv.photo — it is copied into each CV's directory as foto.jpeg (before 1.13 the photo came from the copied template directory, which is gone). No: leave it out.",
+            "pl": "Zadaj pytanie. Tak: wpisz ścieżkę do JPEG-a w cv.photo — jest kopiowany do katalogu każdego CV jako foto.jpeg (przed 1.13 zdjęcie przychodziło z kopiowanego katalogu szablonu, którego już nie ma). Nie: pole pomijamy."
+          }
+        },
+        {
+          "id": "cv-rules-forbid",
+          "kind": "decision",
+          "required": false,
+          "path": "cv.rules",
+          "question": "question.cv_rules",
+          "done_when": {
+            "any_item_has": {
+              "path": "cv.rules",
+              "key": "forbid"
+            }
+          },
+          "title": {
+            "en": "Bans on CV content with exact phrases: cv.rules items {rule, forbid, since}",
+            "pl": "Zakazy treści CV z dokładnymi frazami: elementy cv.rules {rule, forbid, since}"
+          },
+          "do": {
+            "en": "Ask the question. Every ban belongs in cv.rules (one place: a ban kept in a project's notes or a memory is invisible to the check). For a claim that must never appear, turn the rule into {\"rule\": \"<the rule in words>\", \"forbid\": [\"exact phrase\", …], \"since\": \"YYYY-MM-DD\"} — narrow, literal phrases, case-insensitive, at word edges; they are checked by assets/crek-cv-check.mjs before every PDF and every upload. Rules without phrases stay strings (Claude's review reads them). Then node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-cv-check.mjs\" --config crek.config.json --rules lists them.",
+            "pl": "Zadaj pytanie. Każdy zakaz należy do cv.rules (jedno miejsce: zakaz w notatkach projektu albo w pamięci jest dla sprawdzenia niewidoczny). Dla twierdzenia, które nie może się pojawić, zamień regułę na {\"rule\": \"<reguła słowami>\", \"forbid\": [\"dokładna fraza\", …], \"since\": \"RRRR-MM-DD\"} — wąskie, dosłowne frazy, bez wielkości liter, na granicy słów; sprawdza je assets/crek-cv-check.mjs przed każdym PDF-em i każdym wgraniem. Reguły bez fraz zostają stringami (czyta je przegląd Claude). Potem node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-cv-check.mjs\" --config crek.config.json --rules je wypisze."
+          }
+        },
+        {
+          "id": "title-filter",
+          "kind": "decision",
+          "required": false,
+          "path": "criteria.title_filter",
+          "default": {
+            "enabled": true,
+            "include_avoid_families": true
+          },
+          "question": "question.title_filter",
+          "done_when": {
+            "present": "criteria.title_filter"
+          },
+          "title": {
+            "en": "Dropping postings by title: criteria.title_filter",
+            "pl": "Odsiew ofert po tytule: criteria.title_filter"
+          },
+          "do": {
+            "en": "Ask the question. Off: {\"enabled\": false} — every posting of the result lists is read, and a role family of criteria.soft.role_families.avoid only costs a point in the score. On: {\"enabled\": true, \"require_any\": [...], \"reject_any\": [...], \"include_avoid_families\": true|false}. Not set: on, as before 1.13 (avoided role families dropped by title).",
+            "pl": "Zadaj pytanie. Wyłączony: {\"enabled\": false} — czytana jest każda oferta z list wyników, a rodzina ról z criteria.soft.role_families.avoid tylko odejmuje punkt w ocenie. Włączony: {\"enabled\": true, \"require_any\": [...], \"reject_any\": [...], \"include_avoid_families\": true|false}. Bez ustawienia: włączony, jak przed 1.13 (rodziny ról do unikania odpadają po tytule)."
+          }
+        },
+        {
+          "id": "seniority",
+          "kind": "decision",
+          "required": false,
+          "path": "criteria.seniority",
+          "default": {
+            "enabled": false
+          },
+          "question": "question.seniority",
+          "done_when": {
+            "present": "criteria.seniority"
+          },
+          "title": {
+            "en": "The target level of the role: criteria.seniority",
+            "pl": "Docelowy poziom stanowiska: criteria.seniority"
+          },
+          "do": {
+            "en": "Ask the question. Yes: {\"enabled\": true, \"target\": [\"mid\", \"senior\", …]} (levels: intern, junior, mid, senior, lead, principal, head). No: {\"enabled\": false}. Not set means off.",
+            "pl": "Zadaj pytanie. Tak: {\"enabled\": true, \"target\": [\"mid\", \"senior\", …]} (poziomy: intern, junior, mid, senior, lead, principal, head). Nie: {\"enabled\": false}. Bez ustawienia wyłączone."
+          }
+        },
+        {
+          "id": "penalty-phrases",
+          "kind": "decision",
+          "required": false,
+          "path": "criteria.penalty_phrases",
+          "question": "question.penalty_phrases",
+          "done_when": {
+            "present": "criteria.penalty_phrases"
+          },
+          "title": {
+            "en": "Phrases that pull a score down: criteria.penalty_phrases",
+            "pl": "Zwroty obniżające ocenę: criteria.penalty_phrases"
+          },
+          "do": {
+            "en": "Ask the question. Phrases: [{\"phrase\": \"…\", \"penalty\": 3}, …] — a whole number of points (1–9) each, matched literally, case-insensitive, in the title and the text, after the score; the penalties add up, never below 1. None: leave it out or write [].",
+            "pl": "Zadaj pytanie. Zwroty: [{\"phrase\": \"…\", \"penalty\": 3}, …] — każdy z całkowitą liczbą punktów (1–9), dopasowanie dosłowne, bez wielkości liter, w tytule i treści, po ocenie; kary się sumują, nie poniżej 1. Brak: pole pomijamy albo wpisujemy []."
+          }
+        },
+        {
+          "id": "browser-notes-isolated-context",
+          "kind": "config",
+          "required": true,
+          "path": "browser.browsers.*.notes",
+          "when": {
+            "present": "browser.browsers"
+          },
+          "done_when": {
+            "none_matches": {
+              "path": "browser.browsers.*.notes",
+              "regex": "isolated\\s*context|isolatedContext"
+            }
+          },
+          "title": {
+            "en": "Browser notes that send forms into an isolatedContext",
+            "pl": "Notatki przeglądarki kierujące formularze do isolatedContext"
+          },
+          "do": {
+            "en": "Rewrite the notes of the chrome-shared entry in browser.browsers: since 1.13 CREK keeps to its own windows — the presentation window of a batch (the user's), one work window in the shared profile (every form with or without a login, the boards behind the login, CV previews) and one window per scan in an isolated context of its own, opened by assets/crek-window.mjs behind the user's window. A note telling the agents to use an isolatedContext contradicts the skills.",
+            "pl": "Przepisz notes wpisu chrome-shared w browser.browsers: od 1.13 CREK pracuje we własnych oknach — okno prezentacji partii (użytkownika), jedno okno robocze we wspólnym profilu (wszystkie formularze z logowaniem i bez, portale z logowaniem, podglądy CV) i jedno okno na skan we własnym izolowanym kontekście, otwierane przez assets/crek-window.mjs za oknem użytkownika. Notatka każąca agentom używać isolatedContext przeczy skillom."
+          }
+        },
+        {
+          "id": "db-init-posting-text",
+          "kind": "database",
+          "required": true,
+          "when": {
+            "in": {
+              "path": "db.backend",
+              "values": [
+                "sqlite",
+                "mysql"
+              ]
+            }
+          },
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-db.mjs\" --config crek.config.json init",
+          "verify": "node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-db.mjs\" --config crek.config.json info",
+          "title": {
+            "en": "Add the posting_text column: crek-db init",
+            "pl": "Dodaj kolumnę posting_text: crek-db init"
+          },
+          "do": {
+            "en": "Back the database up first: SQLite — crek-config-check.mjs crek.config.json --backup copies the file; MySQL — mysqldump the database. Then run the command (safe to repeat; it says \"migrated\": [\"posting_text\"] the first time). Then info shows \"posting_text\": {\"column\": true}. Until then every read works and a copy of a posting cannot be stored. For MySQL the database login needs the ALTER privilege.",
+            "pl": "Najpierw kopia bazy: SQLite — crek-config-check.mjs crek.config.json --backup kopiuje plik; MySQL — mysqldump bazy. Potem uruchom polecenie (bezpieczne do powtórzenia; za pierwszym razem wypisze \"migrated\": [\"posting_text\"]). Potem info pokaże \"posting_text\": {\"column\": true}. Do tego czasu odczyty działają, a kopii ogłoszeń nie da się zapisać. Dla MySQL login bazy musi mieć uprawnienie ALTER."
+          },
+          "done_when": {
+            "db_has_posting": true
+          }
+        },
+        {
+          "id": "http-api-token",
+          "kind": "server",
+          "required": true,
+          "path": "db.token",
+          "when": {
+            "equals": {
+              "path": "db.backend",
+              "value": "http-api"
+            }
+          },
+          "done_when": {
+            "present": "db.token"
+          },
+          "title": {
+            "en": "The API token before the new api.php: $api_token on the server, db.token here",
+            "pl": "Token API przed nowym api.php: $api_token na serwerze, db.token tutaj"
+          },
+          "do": {
+            "en": "The bundled api.php (since crek 1.10) answers 503 to everything without a token. Generate one with openssl rand -hex 32, write it as $api_token into the server's config.php (next to api.php) and as db.token into crek.config.json, and set the browser's header extension to send it as X-Crek-Token for the web UI (assets/crek-php/README.md, Access). Do this before the next two steps.",
+            "pl": "Dołączone api.php (od crek 1.10) bez tokenu odpowiada 503 na wszystko. Wygeneruj go poleceniem openssl rand -hex 32, wpisz jako $api_token do config.php na serwerze (obok api.php) i jako db.token do crek.config.json, a rozszerzenie nagłówków w przeglądarce ustaw tak, by wysyłało go jako X-Crek-Token dla interfejsu WWW (assets/crek-php/README.md, Access). Zrób to przed dwoma następnymi krokami."
+          }
+        },
+        {
+          "id": "http-api-alter-posting-text",
+          "kind": "server",
+          "required": true,
+          "when": {
+            "equals": {
+              "path": "db.backend",
+              "value": "http-api"
+            }
+          },
+          "command": "ALTER TABLE jobs ADD COLUMN posting_text MEDIUMTEXT DEFAULT NULL;",
+          "title": {
+            "en": "Add the posting_text column on the server's database",
+            "pl": "Dodaj kolumnę posting_text w bazie na serwerze"
+          },
+          "do": {
+            "en": "Back the database up, then run the ALTER on it (MySQL / MariaDB; SQLite: ALTER TABLE jobs ADD COLUMN posting_text TEXT;) — or run skills/apply/references/schema.sql again, which adds the column only when it is missing. Before the new api.php: an older one would drop the field silently, and crek-db.mjs does not send it there.",
+            "pl": "Zrób kopię bazy, potem wykonaj na niej ALTER (MySQL / MariaDB; SQLite: ALTER TABLE jobs ADD COLUMN posting_text TEXT;) — albo uruchom ponownie skills/apply/references/schema.sql, który dodaje kolumnę tylko wtedy, gdy jej brak. Przed nowym api.php: starsze gubi to pole po cichu, a crek-db.mjs go tam nie wysyła."
+          }
+        },
+        {
+          "id": "http-api-deploy",
+          "kind": "server",
+          "required": true,
+          "when": {
+            "equals": {
+              "path": "db.backend",
+              "value": "http-api"
+            }
+          },
+          "verify": "node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-db.mjs\" --config crek.config.json info",
+          "title": {
+            "en": "Deploy the new api.php and index.php",
+            "pl": "Wgraj nowe api.php i index.php"
+          },
+          "do": {
+            "en": "Copy ${CLAUDE_PLUGIN_ROOT}/assets/crek-php/api.php, index.php and crek-auth.php (and i18n.json from assets/, if you deploy it) over the server's copies, keeping its config.php. The new api.php stores posting_text, searches the posting URLs too and announces features in GET stats; until it runs, crek-db.mjs searches on its side. Verify: info shows \"posting_text\": {\"column\": true}.",
+            "pl": "Skopiuj ${CLAUDE_PLUGIN_ROOT}/assets/crek-php/api.php, index.php i crek-auth.php (oraz i18n.json z assets/, jeśli go wgrywasz) na kopie na serwerze, zostawiając jego config.php. Nowe api.php zapisuje posting_text, szuka także w URL-ach ogłoszeń i ogłasza features w GET stats; do tego czasu crek-db.mjs szuka po swojej stronie. Sprawdzenie: info pokazuje \"posting_text\": {\"column\": true}."
+          }
+        },
+        {
+          "id": "gitignore-work-dirs",
+          "kind": "one_time",
+          "required": false,
+          "title": {
+            "en": "Keep CREK's working directories out of git",
+            "pl": "Katalogi robocze CREK poza gitem"
+          },
+          "do": {
+            "en": "When the project directory is a git repository, add tmp/ (tmp/crek-backups/ holds copies of the config with its passwords, tmp/crek-postings/ copies of postings) and crek-upload/ (CVs prepared for upload) to its .gitignore — ask before editing a .gitignore the user maintains. crek-config-check warns when git would pick them up.",
+            "pl": "Gdy katalog projektu jest repozytorium git, dopisz do .gitignore katalog tmp/ (tmp/crek-backups/ trzyma kopie configu z hasłami, tmp/crek-postings/ kopie ogłoszeń) i crek-upload/ (CV przygotowane do wgrania) — zapytaj, zanim zmienisz .gitignore prowadzony przez użytkownika. crek-config-check ostrzega, gdy git by je zabrał."
+          }
+        },
+        {
+          "id": "log-dates-full-year",
+          "kind": "one_time",
+          "required": false,
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-silence.mjs\" --config crek.config.json --fix-dates",
+          "title": {
+            "en": "Give a year to the dates without one in older logs",
+            "pl": "Dopisz rok do dat bez roku w starszych wpisach"
+          },
+          "do": {
+            "en": "From 1.13 every date in communication, meetings and notes has its year, and no script guesses one: a row with a year-less date (\"18.11: call\") is never closed for silence. The command lists such dates with a proposed year (from the row's dated lines around it, else found_at), certain or unsure; show the list to the user, then --fix-dates --apply <ids> [--year <id>=YYYY] --confirmed writes them, after a backup of the fields into tmp/crek-backups/dates.<date>.json. Communication lines written from now on carry → (ours) or ← (theirs); older lines are left as they are.",
+            "pl": "Od 1.13 każda data w communication, meetings i notes ma rok, a żaden skrypt go nie zgaduje: wiersz z datą bez roku („18.11: telefon”) nigdy nie zostanie zamknięty z powodu ciszy. Polecenie wypisuje takie daty z proponowanym rokiem (z datowanych linii wokół, inaczej z found_at), pewnym albo niepewnym; pokaż listę użytkownikowi, potem --fix-dates --apply <id> [--year <id>=RRRR] --confirmed zapisze je, po kopii pól do tmp/crek-backups/dates.<data>.json. Nowe linie communication mają → (nasze) albo ← (drugiej strony); starych nie zmieniamy."
+          }
+        },
+        {
+          "id": "profile-inventory-refresh",
+          "kind": "one_time",
+          "required": false,
+          "done_when": {
+            "inventory_current": true
+          },
+          "title": {
+            "en": "Rebuild the skill inventory from the master CV (crek:profile)",
+            "pl": "Odbuduj profil umiejętności z CV głównego (crek:profile)"
+          },
+          "do": {
+            "en": "When profile_inventory was built from another version of the CV, run the crek:profile skill: since 1.13 it reads the master CV (or cv.master_source), shows what changes in the skill list and writes only what the user accepts, offering a dropped claim as a ban in cv.rules.",
+            "pl": "Gdy profile_inventory zbudowano z innej wersji CV, uruchom skill crek:profile: od 1.13 czyta CV główne (albo cv.master_source), pokazuje, co zmienia się na liście umiejętności, i zapisuje tylko to, co użytkownik zaakceptuje, proponując wycofane twierdzenie jako zakaz w cv.rules."
+          }
+        },
+        {
+          "id": "posting-text-backfill",
+          "kind": "one_time",
+          "required": false,
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-db.mjs\" --config crek.config.json jobs:list --status applied --fields id,source_url | node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs\" capture --urls - --keep-closed --config crek.config.json",
+          "title": {
+            "en": "Copy the texts of older postings into posting_text",
+            "pl": "Skopiuj treść starszych ogłoszeń do posting_text"
+          },
+          "do": {
+            "en": "After the database step, one status at a time, the most valuable first: applied (the command), then interview, offer and new (the same command with --status interview / offer / new); declined, duplicate, rejected and closed rows only if the user wants them. It copies, in one tab of its own in CREK's work window with a pause of a few seconds between pages, every row whose page still exists — with --keep-closed also a page that says the posting is closed but still shows its text (rows with a copy skipped, missing pages left without one). LinkedIn pages are never opened by the script: open them one at a time like a person, click \"See more\", then capture --tabs <N>=<id>. Where the page is gone, the row stays without a copy. Long (hundreds of page views from the user's profile) — offer it, never run it unasked; it can be stopped and resumed, rows with a copy are skipped.",
+            "pl": "Po kroku bazy, po jednym statusie, od najcenniejszych: applied (polecenie), potem interview, offer i new (to samo polecenie z --status interview / offer / new); declined, duplicate, rejected i closed tylko na życzenie użytkownika. Polecenie kopiuje, w jednej własnej karcie okna roboczego CREK, z kilkusekundową pauzą między stronami, każdy wiersz, którego strona jeszcze istnieje — z --keep-closed także stronę, która mówi, że ogłoszenie jest zamknięte, ale wciąż pokazuje treść (wiersze z kopią pomija, nieistniejące strony zostają bez kopii). Stron LinkedIn skrypt nigdy nie otwiera: otwieraj je po jednej jak człowiek, kliknij „Pokaż więcej”, potem capture --tabs <N>=<id>. Gdzie strony już nie ma, wiersz zostaje bez kopii. Trwa długo (setki wejść z profilu użytkownika) — zaproponuj, nigdy nie uruchamiaj bez pytania; można przerwać i wznowić, wiersze z kopią są pomijane."
+          }
+        },
+        {
+          "id": "cv-dir-is-archive",
+          "kind": "info",
+          "required": false,
+          "title": {
+            "en": "The CVs already in cv.dir are an archive",
+            "pl": "CV w cv.dir to archiwum"
+          },
+          "do": {
+            "en": "Nothing to change: the CVs sent before 1.13 have no crek-build.json stamp, so they can never be uploaded again — a CV for a posting (even the same one) is built anew. They are not audited or rewritten.",
+            "pl": "Nic do zmiany: CV wysłane przed 1.13 nie mają stempla crek-build.json, więc nie da się ich ponownie wgrać — CV pod ofertę (także tę samą) buduje się od nowa. Nie są audytowane ani przepisywane."
+          }
+        },
+        {
+          "id": "agents-comparer",
+          "kind": "info",
+          "required": false,
+          "path": "agents.roles.comparer",
+          "title": {
+            "en": "A new agent role: comparer",
+            "pl": "Nowa rola agenta: comparer"
+          },
+          "do": {
+            "en": "A scan now starts a cheap comparing agent (crek:comparer) for likely repeats, on haiku unless agents.roles.comparer names another model; agents.model does not change it. Nothing to set.",
+            "pl": "Skan uruchamia teraz taniego agenta porównującego (crek:comparer) dla prawdopodobnych powtórek, na haiku, chyba że agents.roles.comparer wskazuje inny model; agents.model go nie zmienia. Nic do ustawienia."
+          }
+        }
+      ]
+    }
+  ]
+}

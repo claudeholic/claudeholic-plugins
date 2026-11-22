@@ -12,7 +12,7 @@ root). **First check the config exists**; if it does not, tell the user, offer t
 interview (`../apply/references/bootstrap.md`) and stop until the config is there — a scan
 without criteria has nothing to rank by. Then validate it —
 `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-config-check.mjs" crek.config.json` — because a scan run
-against a stale inventory or a missing rate floor produces a confident, wrong shortlist.
+against a stale inventory or a missing rate floor produces a confident, wrong shortlist. When the check says the config is for an older CREK and lists **upgrade steps**, handle them as *Upgrade steps* in the apply skill's Step 0 before going on (the user may defer any).
 
 The pipeline is read and written only through `assets/crek-db.mjs` (any `db.backend`; commands in
 `../apply/references/database.md`).
@@ -31,6 +31,7 @@ CREK's own agent types, one per role, so that it runs on the model the user set 
 | `collector` | the scan agents on boards without a login | point 3 of *One browser window per scan* |
 | `login_board` | the one agent on the boards behind the user's login | point 4 there |
 | `assessor` | the agents that deep-read and score shortlisted postings | step 6 |
+| `comparer` | the cheap agents that answer yes / no / unsure to "is this the posting already in the pipeline?" | step 5 |
 
 Before the first agent of a scan, run
 `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-agents.mjs" --config crek.config.json --sync`. For each
@@ -88,11 +89,20 @@ into every prompt in full.
    two". The whole scan runs in **one browser
    window** — set it up before the first board and before any agent starts (*One browser window
    per scan* below).
-4. **Title-level triage** (cheap): drop only what is plainly not the user's kind of role — a role
-   family in `criteria.soft.role_families.avoid`, or a posting closed to the candidate's country.
-   Postings that fail a blocker (wrong contract form, work mode, rate, a reject-listed core
-   technology) are **kept**: they are scored with the blocker as a minus, per `scoring.md`,
-   and the user decides. Keep the list of what you did drop and why — it goes into the report.
+4. **Title-level triage** — as `criteria.title_filter` says, nothing more:
+   - **`enabled: false`** — no posting is dropped by its title: every posting of a board's result
+     list goes on to step 5. A role family of `criteria.soft.role_families.avoid` then costs a
+     point in the score (`scoring.md`), it does not drop the posting.
+   - **on** (also when not set) — drop a title with a phrase of `reject_any`, a title with none of
+     `require_any` when that list is not empty (`node "${CLAUDE_PLUGIN_ROOT}/assets/crek-score.mjs"
+     --config crek.config.json title-check` with the titles as a JSON list on stdin decides these
+     two), and — with `include_avoid_families` (the default) — a title that plainly names a role
+     family of `role_families.avoid` (judged by reading).
+
+   Whatever the setting, drop a posting closed to the candidate's country. Postings that fail a
+   blocker (wrong contract form, work mode, rate, a reject-listed core technology) are **kept**:
+   they are scored with the blocker as a minus, per `scoring.md`, and the user decides. Keep the
+   list of what you did drop and why — it goes into the report.
    **A posting that is closed** — no longer accepting applications, expired, archived, removed —
    is dropped too, whatever its score would be: the user cannot apply to it. Boards keep closed
    postings on the same URL and some still list them in search, so check the board's closed
@@ -108,19 +118,75 @@ into every prompt in full.
    URLs, so a link comparison finds nothing; what works is reading the handful of archive
    entries that sit in the same corner of the pipeline. Doing this before the deep read also
    stops you from re-reading postings you already analysed weeks ago.
+
+   **A posting already scored is not scored again.** For every hit on a row that has a score and
+   is still undecided (`status` `new` or `skipped`) — a hard one (`!!` / `~~`) or a likely one
+   (`!` / `~`, a same-body or likely-same-posting line). Texts are compared only for such rows
+   without a decision: a known URL on a row of any other status (applied, declined, rejected,
+   closed, duplicate) is a duplicate as before the copies existed — nothing is opened for it:
+   - **Copy the new posting's text** without reading it yourself: boards without a login —
+     `echo '[{"url": "…"}, …]' | node "${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs" capture
+     --urls - --scan <the scan's name> --config crek.config.json` (one tab of its own in the scan's
+     window, pauses between pages, a file per posting under `tmp/crek-postings/`); boards behind
+     the login — the login-board agent copies each posting it opens (point 4 of *One browser
+     window per scan*).
+   - **Run `crek-match.mjs` again** with `text_file` (the copy's path) for those postings. The
+     script compares the texts and the rates and hands back only the result — never read the
+     copies yourself to compare them. Texts count as the same at 95% or more in common (a counter,
+     a date or a typo does not make a new posting), 80–95% is for the user, below is another text.
+     - A hard hit with `"unchanged": true` and a `reuse_score` is done: **no deep read, no new
+       score** — the row's score stands, the row comes back into this scan's batch with
+       `report.value.unchanged_score` in Comments (a `new` row gets the date and
+       `note.seen_again_unchanged` in `notes`; a `skipped` row goes back to `new` as in step 6,
+       *Previously skipped*), and its id goes into the scan summary's ids.
+     - `"same_url_extended": true` (`match.same_url_extended` — the old text all still there, with
+       more added: a new section of requirements): the posting changed — **deep read and score it
+       again at once**, no comparing agent; then update the row (score, description, rate) and
+       replace its copy with the new one, the text the new score is based on:
+       `crek-posting-text.mjs store --ids <id> --force --config crek.config.json` (`replace_copy:
+       true` says so), so the next scan does not repeat the work.
+     - `"row_without_copy": true` (`match.row_without_copy` — a row from before the copies
+       existed): read and score it as usual this once, and the copy goes into that row
+       (`crek-posting-text.mjs store --ids <its id>` after the deep read), so the next scan can
+       skip it. `null` means the run did not read the copies (no candidate had a text): run
+       `crek-match.mjs` again with the `text_file`s before deciding.
+     - A changed rate or text goes to the deep read (step 6).
+   - **Pairs the script leaves unsure** — `match.same_url_unsure` (but never `same_url_extended`), a same-body line between 80
+     and 95%, a likely-same-posting or possibly-same-client line where both sides have a copy — go
+     to one cheap comparing agent (role `comparer`, *Agents and their model* above; one agent for
+     all such pairs): write each row's copy to a file first, next to the copies — `node
+     "${CLAUDE_PLUGIN_ROOT}/assets/crek-db.mjs" --config crek.config.json jobs:posting <id> >
+     <the config's directory>/tmp/crek-postings/row-<id>.txt` (the text goes to the file, not into
+     this session) — and paste
+     into its prompt only the pairs: the new posting (title, company, rate, URL, the copy's path)
+     and the row's id, title, company, rate and that file's path. It has the Read tool only and
+     reads those two files and nothing else; delete the `row-*.txt` files when it has answered
+     (`prune` at the end of the scan removes any left behind). Its `yes` is handled like an unchanged hard hit, and the new URL is
+     recorded on the row — `crek-db.mjs jobs:append <id> notes "DD.MM.YYYY: ALSO: <the URL>"`
+     (today's date, with the year), so the next scan finds it as a hard hit, whichever agency posts
+     it; `no` and `unsure` go to the deep read. Applied rows are not for it: a
+     likely repeat of something already sent goes to the user as before.
 6. **Deep read what survived**: open each posting, extract the full picture (hiring company
    vs agency, salary, work mode fine print — "remote" sometimes means "remote within country
    X", benefits pages reveal hybrid expectations) **and every posting reference number** — in
    the body and on the apply target, i.e. where the "Apply" button leads (see *Reference
    numbers* below). **First check that it is still open** — the
    board's closed markers (see *Closed postings* below); a closed posting is dropped as in
-   step 4, not scored. Then score it by `../apply/references/scoring.md`:
-   remaining blockers first, then coverage of the posting's mandatory requirements by
-   `profile_inventory`. Write down which requirements are covered, which are partial and why, and
-   which are missing — those three lists are what the report prints, so collecting them here costs
-   nothing later. Then **run `crek-match.mjs` again on the deep-read postings with their refs**
-   (`refs`, `apply_url`; the title-level run in step 5 had none) — that is what turns "same
-   title at Northwind" into "same `JOB-7K2QX`, applied 22.10". Repeats come in three levels:
+   step 4, not scored. **Copy its text before the tab moves on**:
+   `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs" capture --tabs <N> --config
+   crek.config.json` — read only, a file per posting under `<the config's directory>/tmp/crek-postings/`,
+   its path printed (on LinkedIn click "See more" by hand first; a refused copy — closed page,
+   login wall, too short — is named in the report, never retyped). Then score it by
+   `../apply/references/scoring.md`: remaining blockers and the other one-point minuses first,
+   then coverage of the posting's mandatory requirements by `profile_inventory` (core ones
+   weigh twice, a requirement with options is covered by any one), the arithmetic and the
+   penalty phrases by `assets/crek-score.mjs` with the copy as `text_file`. Write down which
+   requirements are covered, which are partial and why, and which are missing — those three
+   lists are what the report prints, so collecting them here costs nothing later. Then **run
+   `crek-match.mjs` again on the deep-read postings with their refs and their copies** (`refs`,
+   `apply_url`, `text_file`; the title-level run in step 5 had none) — that is what turns "same
+   title at Northwind" into "same `JOB-7K2QX`, applied 22.10", and what compares the texts.
+   Repeats come in three levels:
    - **Hard duplicate** (`!!` — same URL, reference number or application-form id): the only
      thing recorded as `status=duplicate, duplicate_of_id=<id>`, with a dated note naming the
      shared ref (`note.duplicate` from `assets/i18n.json`, e.g. EN `30.10.2026: hard duplicate of
@@ -131,12 +197,39 @@ into every prompt in full.
      A shared URL that proves nothing — the same URL under two different companies, or the same
      ATS form address with no shared posting id — is marked `!` with `match.same_url_other_company`
      / `match.same_url_no_id` (`"url_suspect": true` in `--json`): never a duplicate, check it.
+     **The same URL with a changed text** — both sides have a copy and the texts differ — is
+     judged by how much of the text is shared (`body_similarity`):
+     - **almost the same** (95% or more in common, both ways — a section added or cut is a change)
+       and the same company — `!!` `match.same_url_edited`
+       (`"same_url_edited": true`): the same posting after an edit (a rate, a line, a typo);
+       another agency, but a sign of one client behind both (the same hiring company, or one
+       side's company named in the other's text) — `!!` `match.same_url_same_client`. Handled as
+       any hard hit; the row's first copy stays;
+     - **close, not close enough** (80–95%), or almost the same from another agency with no sign of
+       one client — `!` `match.same_url_unsure` / `match.same_url_other_company`
+       (`"url_suspect": true`): the user decides, with the percentage in Comments; never a
+       duplicate on your own;
+     - **clearly another text** (under 80%) — `!` `match.same_url_other_text`
+       (`"same_url_other_text": true`): **a separate posting** under the old address. Record it as
+       its own `new` row, with `note.separate_posting_same_url` in its `notes`, never as a
+       duplicate and never over the old row's copy.
+
+     This holds for rows without a decision (`new`, `skipped`) only; on any other row the same URL
+     is a hard hit whatever the texts, as before. Without a copy on one side the same URL stays a
+     hard hit too. A hard hit by a shared
+     reference number or form id is the same recruitment whatever the texts say: the row is
+     refreshed after the deep read and its first copy stays.
    - **Likely the same posting** (`!` — same agency, same normalised title, overlapping rate;
      title and agency alone when one side has no rate, and say so): stays in the list, scored
      as usual, but Comments use `report.value.likely_same_posting` (EN `likely the same posting
      as #503 Tailspin, applied 16.10` / PL `najpewniej to samo ogłoszenie co #503 Tailspin, applied
      16.10`) and, when that entry was already applied to, the suggestion is
      `report.value.suggest_skip` — it is the same recruitment.
+   - **Most likely the same text** (`!` with `match.same_body` — most of the shorter text is in
+     the longer one, the agency's intro and footer aside): stays in the list, scored as usual,
+     with `report.value.same_body` in Comments (EN `most likely the same posting as #503 (92% of
+     the text) — your call` / PL `najpewniej to samo ogłoszenie co #503 (92% treści) — decyzja
+     Twoja`). Never recorded as a duplicate on its own: the user decides.
    - **Possibly the same client** (an archived role apparently reposted by another agency):
      stays in the list, scored as usual, with `report.value.possibly_same_client` in Comments
      (EN `possibly the same client as #71 Litware, applied 12.09, no response` / PL `możliwie ten
@@ -162,11 +255,21 @@ into every prompt in full.
    > skill). Score it by crek's `skills/apply/references/scoring.md` against `criteria` and
    > `profile_inventory` in `crek.config.json`: remaining blockers first, then coverage of the
    > posting's mandatory requirements; list the covered, the partial (and why) and the missing
-   > requirements. Then run `crek-match.mjs` once on all your postings with their `refs` and
-   > `apply_url` (*Archive check* in the job-scan skill) and report its lines for each. Report per
-   > posting: URL, title, company, rate, work mode, refs, apply target, score, the three lists, the
-   > crek-match lines, or closed / blocked with the evidence. Record nothing in the database. Do not
-   > ask the user anything. Do not start agents of your own.
+   > requirements; mark the core ones (what the job is about) and treat a requirement with options
+   > as covered by any one; compute the score with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-score.mjs"
+   > --config crek.config.json` (scoring.md shows the input). Before leaving each posting's page,
+   > copy its text: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs" capture --tabs <N>
+   > --config crek.config.json` (read only; it prints the file's path — pass it to crek-score as
+   > `text_file`). Then run `crek-match.mjs` once on all your postings with their `refs`,
+   > `apply_url` and `text_file` (*Archive check* in the job-scan skill) and report its lines for
+   > each. Report per posting: URL, title, company, rate, work mode, refs, apply target, the copy's
+   > path (or why it was refused), score, the three lists, the crek-match lines, or closed /
+   > blocked with the evidence. Never click "Apply" / "Aplikuj" or anything that sends an
+   > application or a form — the apply target is read from the button's link, or the page it
+   > opens is closed unread. Never send a request of your own to a service on this machine
+   > (127.0.0.1 / localhost) — the browser and CREK's scripts (which reach the pipeline's database)
+   > aside. Record nothing in the database (the copies'
+   > files are not the database). Do not ask the user anything. Do not start agents of your own.
 
    **Previously skipped** (`status=skipped` — set aside without review, no decision; marked `~~`
    / `~` by `crek-match.mjs` instead of `!!` / `!`). A skipped entry is never a reason to drop a
@@ -192,11 +295,19 @@ into every prompt in full.
    row is only named in Comments; a closed posting is never a minus on anything.
 
    **Company-level penalties.** `criteria.blockers.exclude_rejecting_companies` counts only
-   `status=rejected` — the employer said no. `declined` is the candidate's no to **that one
+   `status=rejected` — the employer said no, in words or by silence (a silent rejection,
+   `pipeline.silence_status: rejected`, counts like any other). `declined` is the candidate's no to **that one
    posting** and says nothing about the company; `skipped` says nothing at all. Neither is a minus
    on the company's other postings.
 7. **Record** every kept posting with `crek-db.mjs jobs:add` as `status=new` with full analysis
-   in `description`, technologies as JSON array, and `match_score`. The refs found in step 6 go into `description`
+   in `description`, technologies as JSON array, and `match_score`, then put the copies in:
+   `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs" store --ids <the new ids> --config
+   crek.config.json` (each file goes to the row with its URL; a row that already holds a copy is
+   never overwritten — the script says `same` or `different`, and a different text is a separate
+   posting, as in step 6). Rows brought back to `new` get their copy the same way when they had
+   none. When the scan is over, `crek-posting-text.mjs prune --older-than 6h` removes the copies
+   of postings that were dropped (and `store` never takes a file older than 48 h — copy the page
+   again). The refs found in step 6 go into `description`
    as one line of its own, `REF: JOB-7K2QX; greenhouse:7712345` (format: *Reference numbers* below), and
    the apply target into `apply_url` when it is not the board's own form. Postings rejected for interesting reasons
    are worth recording as `declined` + reason, so future scans recognise **that posting** as
@@ -249,14 +360,18 @@ into every collector's prompt:
 > Counts: for every board, count `viewed` (every posting you saw in its result lists inside the
 > time window, each once, whether you kept it or not) and `collected` (the ones you kept after the
 > title check). End your report with one line of JSON: `{"crek_scan_counts": [{"board": "<board
-> key>", "viewed": N, "collected": N}, …]}` — every board you worked on, a stopped board too.
-> Record or report a posting's board as the board's `name`, exactly as in the board list, nothing
-> added.
+> key>", "viewed": N, "collected": N}, …]}` — every board you worked on, a stopped board too, by
+> its `key` from the board list (e.g. `justjoin`, not `justjoin.it`). Report every posting with its
+> own URL — the posting's page, never only a card of the result list (on LinkedIn
+> `https://www.linkedin.com/jobs/view/<id>/`). Record or report a posting's board as the board's
+> `name`, exactly as in the board list, nothing added.
 
 When the scan is done (step 7 recorded the postings), keep the ids of every row recorded as `new`
 or brought back to `new`, and print the table with
 `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-scan-summary.mjs" --config crek.config.json --counts -
---ids <those ids>`, the collectors' JSON lines on stdin as they came.
+--ids <those ids>`, the collectors' JSON lines on stdin as they came — one line per agent, as
+pasted from their reports (a line with report text around the JSON is fine; a broken line is
+skipped with a warning, the rest is counted).
 
 ## How far to go on each board
 
@@ -317,67 +432,86 @@ the login-board agent's included:
 
 ## One browser window per scan
 
-In chrome-shared every new `isolatedContext` name opens a new Chrome window. A scan split across
-agents, each picking its own name, pops up one window per agent over the user's work. Keep the
-whole scan in one window, whether it runs in agents or in this session alone. The one exception is
-the login-board agent (point 4): it needs the user's logged-in profile, so its tabs open in the
-user's regular browser window — two windows in all, never one per agent (plus, only after a
-block, one tab of CREK's own in a fallback browser of `browser.browsers`). This is a rule for you to
-follow; nothing in the plugin enforces it.
+A scan works in two windows of CREK's own and in no other: **the scan's window** (boards without a
+login, in an isolated browser context of the scan's own — cookie consent clicked there does not go
+into the user's profile) and **the work window** (the boards behind the user's login, in the
+shared logged-in profile; the same window the application forms use, *Window* in the apply
+skill). Both open **behind the window the user is working in**, without taking the focus, and
+neither is the user's own window or the window of a batch the user is looking at (*The batch
+window* in `../apply/references/reporting.md`) — nothing of the scan ever opens there. Plus, only
+after a block, one tab of CREK's own in a fallback browser of `browser.browsers`.
 
-1. **Anchor tab first.** Before the first board and before any agent starts, the main session
-   opens one tab: `new_page` with `url: "file://${CLAUDE_PLUGIN_ROOT}/assets/crek-anchor.html"`
-   and `isolatedContext` set to a name unique to this scan, `crek-scan-YYYYMMDD-HHMM` (e.g.
-   `crek-scan-20261103-2130`). Context names are shared by every Claude session on the computer,
-   so a generic name such as `crek-scan` can land in another session's window. This tab opens the
-   scan's window and holds it open; note its `pageId`. The page tells the user in large letters
-   not to close it (title "CREK Anchor — do not close"; English with a Polish line). If it does
-   not load, use `about:blank` as the anchor and go on.
-2. **Every board page in that context, in the background.** `new_page` with the same
-   `isolatedContext` and `background: true`: the tab joins the anchor's window and does not come
-   to the front. Never another context name — that is another window; and never a board page
-   without `isolatedContext` — that is the user's own profile, where cookie consent is clicked in
-   their name (the login-board agent of point 4 is the one exception). Work only on the
-   `pageId`s you opened (the `new_page` reply marks the new tab `[selected]`), and close your tabs
-   when a board is done.
+Tabs are opened with `assets/crek-window.mjs`, never with the browser tools' `new_page`: in the
+shared profile `new_page` puts the tab into the window the user used last — often the batch — and
+the first `new_page` of a new `isolatedContext` opens a window in front of the user's work. The
+script prints `[N] | url` for every tab it opens; `list_pages` then shows that tab as `<pageId>:
+[N] <title> (<url>)` (the `[N]` appears once the page has loaded; until then, match the URL), and
+every browser call on it takes that `pageId`. Never `select_page` with `bringToFront`, never
+`new_page` in a scan. This is a rule for you and the agents to follow; nothing in the plugin
+enforces it.
+
+1. **The scan's window first.** Before the first board and before any agent starts, the main
+   session opens it: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan --name
+   crek-scan-YYYYMMDD-HHMM` with a name unique to this scan (e.g. `crek-scan-20261103-2130`) —
+   windows are shared by every Claude session on the computer, so a generic name can land in
+   another session's window. It creates the scan's context and its anchor tab
+   (`assets/crek-anchor.html?scan=<name>`, title "CREK Anchor — do not close"; English with a
+   Polish line), which holds the window open, in a new window behind the user's. Running it again
+   with the same name finds the same window. Exit 1 (no chrome-shared browser answers): start the
+   browser with any chrome-shared tool call (e.g. `list_pages`) and run it again.
+2. **Every board page in that window, in the background.** `node
+   "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan --name <the name> --url <the board's URL>`
+   opens a background tab in the scan's context, next to the anchor. Usually one tab per board is
+   enough: go through the result pages and the postings in it with `navigate_page`; a link that
+   opens a new tab opens it in the same window and context. Never another scan name — that is
+   another window; never a board page in the shared profile — that is the user's, where cookie
+   consent is clicked in their name (the login-board agent of point 4 is the one exception). Work
+   only on the tabs you opened, and close them with `close_page` when a board is done.
 3. **Give every other agent the name and the rules.** Paste this into the prompt of each scan
    agent except the login-board one (point 4) — the collecting agents (role `collector`) and the
-   deep-read agents of step 6 (role `assessor`, *Agents and their model* above) — with the context
-   name and the anchor's `pageId` filled in; for every collector together with the *How far to go*
-   text above and the *Counts* text (*Counts for the scan summary*), which every collector gets,
-   the login-board agent included:
+   deep-read agents of step 6 (role `assessor`, *Agents and their model* above) — with the scan's
+   name filled in; for every collector together with the *How far to go* text above and the
+   *Counts* text (*Counts for the scan summary*), which every collector gets, the login-board agent
+   included:
 
-   > Browser: only the chrome-shared tools (`mcp__plugin_chrome-shared_browser__*`). Open tabs only
-   > with `new_page` with `isolatedContext: "<crek-scan-…>"` and `background: true` — never another
-   > context name, never without `isolatedContext`. Work only on the `pageId`s you opened (the
-   > `new_page` reply marks your new tab `[selected]`); every other tab belongs to someone else.
-   > Close your tabs with `close_page` when you finish each board. Never close the anchor page
-   > (CREK Anchor, page `<anchor pageId>`) — it holds the window. Do not open LinkedIn, Indeed or any
-   > board that needs a login, in the browser or through LinkedIn MCP tools — another agent does
-   > those. A CAPTCHA, a security check or an anti-bot page that waits for a click: never solve it,
-   > never click through it, do not try another browser — stop that board, close its tabs and
-   > report what blocked it, on which page and when. Do not start agents of your own.
+   > Browser: only the chrome-shared tools (`mcp__plugin_chrome-shared_browser__*`), in the scan's
+   > own window. Open a tab only with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan
+   > --name <crek-scan-…> --url <URL>` — it prints `[N] | url`; then `list_pages`, and the page
+   > with that `[N]` (or, before it has loaded, that URL) is yours: pass its `pageId` to every
+   > browser call. Never `new_page` (it opens the user's profile, or a new window in front of the
+   > user), never another scan name, never `select_page` with `bringToFront`. One tab per board is
+   > usually enough — move through the result pages and postings in it with `navigate_page`. Work
+   > only on the tabs you opened; every other tab belongs to someone else. Close your tabs with
+   > `close_page` when you finish each board. Never close the anchor page (CREK Anchor) — it holds
+   > the window. Do not open LinkedIn, Indeed or any board that needs a login, in the browser or
+   > through LinkedIn MCP tools — another agent does those. A CAPTCHA, a security check or an
+   > anti-bot page that waits for a click: never solve it, never click through it, do not try
+   > another browser — stop that board, close its tabs and report what blocked it, on which page
+   > and when. Never click "Apply" / "Aplikuj" or anything that sends an application. Never send
+   > a request of your own to a service on this machine (127.0.0.1 / localhost) — the browser and
+   > CREK's scripts (which reach the pipeline's database) aside. Do not start agents of your own.
 
-   If the window disappears anyway (the anchor closed by mistake), the next `new_page` in the
-   context opens a new one: that tab becomes the anchor. Do not open a second window next to it.
+   If the window disappears anyway (the anchor closed by mistake), the next `crek-window.mjs scan`
+   with the same name opens a new one, with a new anchor. Do not open a second window next to it.
 4. **Boards that need a login: one agent of their own, in parallel with the others.** LinkedIn,
    Indeed and any other board where the scan needs the user's cookies or session go to **one**
    separate agent, the login-board agent (role `login_board`, *Agents and their model* above),
    started together with the other scan agents (when the
    rest of the scan runs in this session alone, start it alongside your own boards). It is the
    only one that touches LinkedIn and Indeed in this scan: no other agent does, and the main
-   session leaves them alone while it runs. It works in the default context (no
-   `isolatedContext`, the shared logged-in profile), opening every tab with `new_page`
-   `background: true` — the tabs land in the user's regular window, not the scan's, without coming
-   to the front. That window holds the user's own tabs, so the agent works only on the `pageId`s it
-   opened and closes them itself. It may use the `linkedin-mcp` tools when they are in the
-   session (*LinkedIn* below). Inside the boards it works like one person at one browser
-   (*Boards you are signed in to* in `../apply/references/ats-playbook.md`): one board, one tab
-   and one action at a time — a page loaded and read before the next, never several tabs or
-   parallel tool calls at once; ordinary page views through the board's own search, filters and
-   "next page"; scrolling in steps with random pauses of a few seconds (about 3–6 s). That limits
-   the pace, not the volume: it goes through every result page in the time window and every
-   posting worth a deep read, however many that is.
+   session leaves them alone while it runs. It works in the shared logged-in profile, in **CREK's
+   work window**: every tab it opens with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" work
+   --url <URL>` — a background tab in the work window, never the user's own window or the batch
+   window. The work window is shared with whatever CREK does meanwhile (forms, CV previews), so the
+   agent works only on the tabs it opened and closes them itself. It may use the `linkedin-mcp`
+   tools when they are in the session, for searching only: every posting it reads is opened in the
+   browser, on the posting's own page, and its text copied there (*LinkedIn* below). Inside the boards it works like one
+   person at one browser (*Boards you are signed in to* in `../apply/references/ats-playbook.md`):
+   one board, one tab and one action at a time — a page loaded and read before the next, never
+   several tabs or parallel tool calls at once; ordinary page views through the board's own
+   search, filters and "next page"; scrolling in steps with random pauses of a few seconds (about
+   3–6 s). That limits the pace, not the volume: it goes through every result page in the time
+   window and every posting worth a deep read, however many that is.
    - **A login page** — in chrome-shared, in the second browser, on any board (a logged-out
      LinkedIn page, Indeed asking to sign in): when the config has that portal's login
      (`credentials.<portal>`, e.g. `credentials.linkedin`, with a password), the agent signs in
@@ -412,18 +546,22 @@ follow; nothing in the plugin enforces it.
    list (the output of `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-browsers.mjs" --config
    crek.config.json`, without its first entry when that is chrome-shared, or `none`), the mail
    permission (`yes` when `mail.read_verification_codes` is true and `mail.access` is `mcp`, with
-   `mail.tool_prefix`; otherwise `no`) and the scan's context name filled in:
+   `mail.tool_prefix`; otherwise `no`) and the scan's name filled in:
 
    > Browser: the chrome-shared tools (`mcp__plugin_chrome-shared_browser__*`), the `linkedin-mcp`
-   > tools if they are in your tool list, and — only after a block, below, in this order — the
+   > tools if they are in your tool list (for searching only — never to read a posting), and —
+   > only after a block, below, in this order — the
    > fallback browsers `<the list: name, type, port or tool prefix, user_profile, start_command and
    > may_start | none>`. Mail: `<yes: tools mail.tool_prefix* | no>`. You are the only agent in this scan that touches these
-   > boards: `<LinkedIn, Indeed, …>`. Open tabs only with `new_page` with `background: true` and
-   > **without** `isolatedContext` — the shared logged-in profile; never the scan's context
-   > `<crek-scan-…>`. Your tabs open in the user's own window, next to the user's tabs: work only
-   > on the `pageId`s you opened (the `new_page` reply marks your new tab `[selected]`); never
-   > select, navigate, reload or close any other tab. Close your tabs with `close_page` as soon as
-   > you are done with them. Work like one person at one browser: one board, one tab and one
+   > boards: `<LinkedIn, Indeed, …>`. In chrome-shared you work in the shared logged-in profile, in
+   > CREK's work window: open a tab only with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs"
+   > work --url <URL>` — it prints `[N] | url`; then `list_pages`, and the page with that `[N]`
+   > (or, before it has loaded, that URL) is yours: pass its `pageId` to every browser call. Never
+   > `new_page` (it lands in the window the user is looking at), never the scan's window
+   > `<crek-scan-…>`, never `select_page` with `bringToFront`. Other tabs of the work window and
+   > of the browser are someone else's: never select, navigate, reload or close them. Close your
+   > tabs with `close_page` as soon as you are done with them; never the work window's first tab
+   > (CREK work window). Work like one person at one browser: one board, one tab and one
    > action at a time — let a page load and read it before the next; never several tabs, several
    > clicks or several tool calls (browser or `linkedin-mcp`) against these boards at once, never
    > a `linkedin-mcp` call alongside browser work on LinkedIn. Ordinary page views only: the
@@ -432,7 +570,15 @@ follow; nothing in the plugin enforces it.
    > and between pages. No LinkedIn API, no scripts, no `fetch` from the page, no bulk requests
    > against any board. This limits your pace, not your volume: go through every result page in
    > the time window and open every posting worth a deep read, however many pages that takes —
-   > do not stop after a page or two to be safe; only a block stops a board. Cookie
+   > do not stop after a page or two to be safe; only a block stops a board. Read a posting on its
+   > own page (LinkedIn: `https://www.linkedin.com/jobs/view/<id>/`; click "See more" / "Pokaż
+   > więcej" by hand when the description is folded) and, before moving on, copy its text with
+   > `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs" capture --tabs <N> --config
+   > crek.config.json` (it only reads the open tab; report the file path it prints). Report every
+   > posting with that URL, never only a result-list card. Never click "Apply" / "Easy Apply" or
+   > anything that sends an application. Never send a request of your own to a service on this
+   > machine (127.0.0.1 / localhost) — the browser and CREK's scripts (which reach the pipeline's
+   > database) aside. Cookie
    > banners: "reject" / "only necessary" first, "accept" only when nothing else is offered —
    > consent here is given in the user's name. A login page, in either browser: sign in with that
    > portal's entry in `credentials` in `crek.config.json` (`credentials.linkedin` for LinkedIn)
@@ -465,11 +611,21 @@ follow; nothing in the plugin enforces it.
    own last board is done), take the boards another agent stopped on a CAPTCHA or an anti-bot
    check and retry them yourself, one board at a time, in the next browsers of `browser.browsers`
    (*Codes by e-mail, CAPTCHAs and the browser list* in `../apply/references/ats-playbook.md`);
-   what no browser gets past goes into the report as not finished, with the browsers tried. Then list the pages and close every tab still open in the scan's context,
-   **the anchor last** — the scan's window goes with it — and every tab the login-board agent
-   left in the shared profile. Nothing of the scan stays open: the batch the user looks at opens
-   in a window of its own, in the shared profile (*The batch window* in
-   `../apply/references/reporting.md`), never in the scan's window.
+   what no browser gets past goes into the report as not finished, with the browsers tried. Then
+   close the scan's window: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" close-scan --name
+   <the name>` closes every tab of the scan's context, the anchor last (the context itself is
+   never removed — it goes with the next browser restart); and close every tab the login-board
+   agent left in the work window (`list_pages`, `close_page`). Nothing of the scan stays open:
+   the batch the user looks at opens in a window of its own, the presentation window (*The batch
+   window* in `../apply/references/reporting.md`), never in the scan's window or the work window.
+
+   **Without the script** (it cannot reach the browser even after a chrome-shared tool call, or
+   is missing): the scan falls back to the browser tools — the anchor with `new_page` (`url:
+   "file://${CLAUDE_PLUGIN_ROOT}/assets/crek-anchor.html"`, `isolatedContext: "<the name>"`),
+   every board page with `new_page` with the same `isolatedContext` and `background: true`, the
+   login-board agent's tabs with `new_page` `background: true` without `isolatedContext`, and the
+   anchor closed last. That window can come to the front, and the login-board tabs land in the
+   window the user used last — tell the user so in one line.
 
 ## Closed postings (`assets/crek-closed-check.mjs`)
 
@@ -512,17 +668,19 @@ for when you have only URLs or tabs.
 
 CREK calls no LinkedIn API of its own. A LinkedIn posting is checked in one of two ways:
 
-- **The `linkedin-mcp` plugin is installed and configured** (its tools are
-  `mcp__plugin_linkedin-mcp_linkedin__*`, or `mcp__linkedin__*` from a manually configured
-  server — check that they are in your tool list): use its tools — the posting's details
-  (`get_job_details` with the job id from the URL) for the body, the refs and whether it still
-  takes applications. Read what the tool returns; a closed posting says so in its text.
-- **It is not** (or a tool fails, or lacks what you need): open the posting in the shared browser
-  (chrome-shared) like a person would — one tab, let it load, scroll, click "See more" / "Pokaż
-  więcej" when the description is folded, and read the text. "No longer accepting applications" /
-  "Kandydaci nie są już akceptowani", an Apply button that is gone or disabled — closed. The
-  external Apply button opens the employer's form in a new tab: click it when you need the apply
-  target (refs, `apply_url`), read the URL, close that tab.
+- **Always in the browser.** Open the posting in the shared browser (chrome-shared) like a
+  person would — one tab, in CREK's work window (`crek-window.mjs work --url`, *One browser window
+  per scan*, point 4), on the posting's own page (`/jobs/view/<id>/` — the URL recorded), let it
+  load, scroll, click "See more" / "Pokaż więcej" when the description is folded, read the text and
+  copy it with `crek-posting-text.mjs capture --tabs <N>` (read only: the top card — title,
+  company, location, work mode, rate — and the poster's requirements block go into the copy).
+  "No longer accepting applications" / "Kandydaci nie są już akceptowani", an Apply button that
+  is gone or disabled — closed. The external Apply button opens the employer's form in a new tab:
+  click it when you need the apply target (refs, `apply_url`), read the URL, close that tab.
+- **The `linkedin-mcp` plugin** (tools `mcp__plugin_linkedin-mcp_linkedin__*`, or `mcp__linkedin__*`
+  from a manually configured server), when installed, is for searching, messages and profiles —
+  not for reading a posting: `get_job_details` hands the text to the model only, so the copy in
+  the pipeline would be missing and the page would have to be read again anyway.
 
 Either way, during a scan it is the login-board agent's part and no one else's (point 4 of *One
 browser window per scan* above); after the scan — the closed check before a batch — it is the main
@@ -658,10 +816,11 @@ no cookie banners, no login walls. Before reporting the tab list:
   "Odrzuć" / "Tylko niezbędne" first; when there is no such button, "close" / X; "accept" only
   when the banner offers nothing else (the shared profile is the user's — consent clicked there
   is consent given in their name). A page with a banner covering half the screen is not "open".
-- **Which window** — the whole batch opens together in one window of its own, in the shared
-  profile where the user is signed in (no `isolatedContext`), tabs in the table's order
+- **Which window** — the whole batch opens together in one window of its own, the presentation
+  window, in the shared profile where the user is signed in, tabs in the table's order
   (`assets/crek-batch-tabs.mjs`, *The batch window* in `../apply/references/reporting.md`) — so the
-  user finds the batch in one place, in order, and not among their own tabs. Postings behind a
+  user finds the batch in one place, in order, and not among their own tabs or CREK's work. No
+  agent opens, closes or navigates anything there. Postings behind a
   login (LinkedIn, Indeed and the like) are part of it, opened one after another with pauses
   (*Boards you are signed in to* in `../apply/references/ats-playbook.md`); make their pages
   readable one at a time too.
@@ -679,4 +838,7 @@ content is visible is a tab that wastes their time.
   verify against the posting body ("gross/month" usually signals employment, not B2B).
 - Note application deadlines — they decide the attack order.
 - If the user asked about a niche (e.g. "roles requiring Rust"), search postings'
-  full text for the niche keywords, not just titles; boards' own search covers bodies.
+  full text for the niche keywords, not just titles; boards' own search covers bodies, and the
+  pipeline's copies are searched with `crek-db.mjs jobs:list --search <word> --in-posting`.
+- inhire.io: its search does not work — go in through the categories that match the candidate's
+  role families and through the offers one by one (the board's `notes` in `assets/boards.json`).

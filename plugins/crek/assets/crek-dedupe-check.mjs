@@ -15,30 +15,42 @@
  * 1. For each posting it collects the reference numbers and ATS form ids (crek-refs.mjs) from the
  *    open tab — the page text (on LinkedIn the posting's own panel when the page has one) and the
  *    links behind "Apply" / "Aplikuj" buttons — plus what the pipeline row already stores about
- *    itself (description "REF:" line, source_url, apply_url). No site API is called: LinkedIn's
+ *    itself (description "REF:" line, source_url, apply_url, posting_text). No site API is called: LinkedIn's
  *    external "Apply" is a button without a link, so for LinkedIn the apply target is whatever
- *    the row stores (a warning says so).
+ *    the row stores (a warning says so). The posting's text for the body comparison is the row's
+ *    stored copy (jobs.posting_text, plain form) — in --ids mode the only text there is; in --tabs
+ *    mode too, because the page text read here (innerText) is not cut the way
+ *    crek-posting-text.mjs cuts its copies and would never be "the same text".
  * 2. It matches them against the archive with crek-match's matchCandidates(), in this process,
- *    on the rows it read once at the start (crek-db.mjs: sqlite, mysql or http-api). Nothing is
- *    cached between runs and nothing is written to disk.
+ *    on the rows it read once at the start (crek-db.mjs: sqlite, mysql or http-api;
+ *    listJobs({postingText: true}), so earlier entries are compared by their stored copies too —
+ *    refs and text, also when their page is gone). Nothing is cached between runs and nothing is
+ *    written to disk.
  * 3. Verdict per posting:
  *    - `duplicate`  — a `!!` hit (same URL, same reference number, same application form) on an
  *                     entry that is not `skipped` / `closed`: record status=duplicate,
  *                     duplicate_of_id=<earlier> with the printed note; not a row of the batch.
- *    - `in_pipeline`— no hard hit, but a `!` hit (same company/agency + same normalised title) on an
- *                     entry applied to (applied / interview / offer, followed through duplicate_of_id):
- *                     not a row either — listed under the table in "Already in the pipeline" as
- *                     "likely the same posting".
- *    - `keep`       — everything else, including `!` hits on new / skipped / declined entries, and a
+ *    - `in_pipeline`— no hard hit, but a `!` hit (same company/agency + same normalised title, or
+ *                     the same posting text, 95% or more both ways) on an entry applied to (applied /
+ *                     interview / offer, followed through duplicate_of_id): not a row either — listed
+ *                     under the table in "Already in the pipeline" as "likely the same posting", for
+ *                     the candidate's decision. The same text alone is never `duplicate`.
+ *    - `keep`       — everything else, including a text only similar to an applied entry's (80–95%,
+ *                     crek-match same_body — kept in the batch with the note, for the user), `!` hits
+ *                     on new / skipped / declined entries, and a
  *                     shared URL that proves nothing (two different companies, or a common ATS form
  *                     address without a shared posting id — noted, never `duplicate`) (the
- *                     row stays, with the template comment). A different reference number on the
+ *                     row stays, with the template comment), and the same URL with another posting
+ *                     text (a separate posting at a reused address). A different reference number on the
  *                     applied entry does not make it `keep`: reposts get new numbers (site id 10001 →
  *                     10042 can be the same recruitment).
  *
- * --open-earlier: for an `in_pipeline` verdict where the earlier entry stores no reference number,
- * open its source_url in ONE tab of this script's own, read the refs there and compare — a shared
- * one turns it into `duplicate`. The tab is closed at the end. A LinkedIn source_url is not
+ * When the earlier entry of an `in_pipeline` / `keep` verdict has no posting_text, a warning says the
+ * comparison went by refs and title only.
+ *
+ * --open-earlier: for an `in_pipeline` verdict where the earlier entry stores no reference number
+ * and no posting_text (a stored copy is what its page said — it is not opened again), open its source_url in ONE tab of this script's own (in the background, in CREK's work window,
+ * crek-window.mjs), read the refs there and compare — a shared one turns it into `duplicate`. The tab is closed at the end. A LinkedIn source_url is not
  * opened (LinkedIn treats scripted page loads as automation): a warning says to compare by hand.
  *
  * Read only: no writes to the pipeline, and --tabs never navigates, clicks or reloads a tab.
@@ -50,8 +62,10 @@ import { resolveDb, openDb, DbError } from './crek-db.mjs';
 import { matchCandidates, resultsJson, setLanguage as setMatchLanguage } from './crek-match.mjs';
 import { resolveLang, translator } from './crek-i18n.mjs';
 import {
-  PORTS, findPort as findCdpPort, connect, listPages, openTab, closeTab, goto, sleep, isLinkedin,
+  PORTS, findPort as findCdpPort, connect, listPages, closeTab, goto, sleep, isLinkedin,
 } from './crek-cdp.mjs';
+import { openWorkTab } from './crek-window.mjs';
+import { toPlain } from './crek-posting-format.mjs';
 
 const APPLIED = new Set(['applied', 'interview', 'offer']);
 const NO_DECISION = new Set(['skipped', 'closed']);
@@ -62,15 +76,19 @@ function usage(msg) {
 
   --tabs N[=id],...   postings open in tabs, by the [N] prefix of their title; "=id" names the
                       pipeline row (otherwise found by the tab URL)
-  --ids id,...        pipeline rows, from stored data only (no browser)
-  --open-earlier      read refs of an applied earlier entry from its own page when it stores none
+  --ids id,...        pipeline rows, from stored data only (no browser); the row's posting_text
+                      is its text for the comparison
+  --open-earlier      read refs of an applied earlier entry from its own page when it stores
+                      none and has no posting_text (a stored copy is used instead)
   --config <path>     crek.config.json (db, presentation.language)
   --api <url>         use an http-api instead of the config (token: env CREK_TOKEN, basic auth:
                       env CREK_AUTH; --auth <user:pass> works too but is visible in ps)
   --lang <code|name>  language of the verdicts and the summary (default: env CREK_LANG, then
                       the config); the match reasons in the notes are always English
   --port <n>          Chrome debugging port (default: env CS_CHROME_PORT, 9226, 9227, 9222)
-  --json              machine-readable output`);
+  --json              machine-readable output (per posting also earlier_has_posting_text,
+                      needs_earlier — --open-earlier would open the earlier page —, body_similarity
+                      and same_body of the earlier entry, has_posting_text of the posting's own row)`);
   process.exit(2);
 }
 
@@ -114,7 +132,8 @@ setMatchLanguage('en');
 let jobs;
 try {
   const pipe = await openDb(where.db, { baseDir: where.baseDir });
-  try { jobs = await pipe.listJobs(); } finally { await pipe.close(); }
+  // posting_text only on request (it is large); a database without the column has none.
+  try { jobs = await pipe.listJobs({ postingText: true }); } finally { await pipe.close(); }
 } catch (err) {
   console.error(`error: ${err instanceof DbError ? err.message : err.message ?? err}`);
   process.exit(1);
@@ -135,21 +154,34 @@ function rootOf(job) {
   return cur ?? job;
 }
 
-/** What a row says about its own posting: the "REF:" line and its URLs (not notes, which also
- *  name other entries' numbers, e.g. "same as #123 … id/10001"). */
+/** The row's stored copy of its posting in plain form, or '' (crek-posting-format toPlain). */
+const plainCache = new WeakMap();
+function postingPlain(job) {
+  if (!job) return '';
+  if (!plainCache.has(job)) {
+    plainCache.set(job, typeof job.posting_text === 'string' && job.posting_text.trim() ? toPlain(job.posting_text) : '');
+  }
+  return plainCache.get(job);
+}
+const hasCopy = (job) => Boolean(postingPlain(job));
+
+/** What a row says about its own posting: the "REF:" line, its URLs and its posting_text (not
+ *  notes, which also name other entries' numbers, e.g. "same as #123 … id/10001"). */
 function ownRefs(job) {
   const out = [];
   const keys = new Set();
   const lines = String(job.description ?? '').split('\n').filter((l) => /^\s*REF:/i.test(l)).join('\n');
   extractRefs(lines, out, keys);
   for (const u of [job.source_url, job.apply_url]) urlRefs(u, out, keys);
+  extractRefs(postingPlain(job), out, keys);
   return out;
 }
 
-/** Everything a row stores, the application log included — for the earlier, applied entry. */
+/** Everything a row stores, the application log and the posting copy included — for the earlier,
+ *  applied entry. */
 function allRefs(job) {
-  return extractRefs(['source_url', 'apply_url', 'description', 'notes', 'communication']
-    .map((f) => job[f]).filter(Boolean).join('\n'));
+  return extractRefs([...['source_url', 'apply_url', 'description', 'notes', 'communication']
+    .map((f) => job[f]), postingPlain(job)].filter(Boolean).join('\n'));
 }
 
 function salaryOf(job) {
@@ -166,7 +198,11 @@ async function findPort() {
 
 // The page as loaded: URL, title, text, and where its "Apply" buttons lead. On LinkedIn the text is
 // the posting's own panel when one of the known containers is there (the whole page also carries
-// feeds and other postings); `panel` says whether one was found.
+// feeds and other postings); `panel` says whether one was found. The text gives reference numbers
+// only; the body comparison uses the stored copy (see the header). To compare the open page's text
+// as well, this expression can be replaced by the container walker of crek-posting-walker.mjs (the
+// same one crek-posting-text.mjs capture runs) once it exports one: its plain text would then go
+// into the candidate's `text` — not before, an innerText of the whole page is never "the same text".
 const READ_PAGE = `(() => {
   const APPLY = /apply|aplikuj|złóż|zloz|application|bewerb|candidat/i;
   let panel = null;
@@ -271,6 +307,8 @@ const candidates = live.map((x) => {
     tech: row?.technologies ?? undefined,
     salary: row ? salaryOf(row) : undefined,
     refs: [...x.refs, ...(row ? ownRefs(row) : [])].map(fmtRef),
+    // The stored copy is the posting's text (plain form); a page's innerText is not (see READ_PAGE).
+    text: postingPlain(row) || undefined,
   };
 });
 
@@ -306,16 +344,37 @@ function verdictFor(item, m) {
       note: t('dedupe.note.duplicate', { id: e.root.id, agency: who(e.root), status: e.root.status,
         date: fmtDay(e.root.applied_date ?? e.root.found_at), evidence: why, checked }) };
   }
-  const likely = hits.filter((x) => x.likely_same_posting && !x.previously_skipped && APPLIED.has(String(x.root?.status)));
+  // Likely the same posting (agency + title) or the same posting text, on an entry applied to:
+  // listed for the candidate's decision — the same text is never a duplicate on its own.
+  // A text only similar (80–95%, or one inside the other) stays a row of the batch, with the note
+  // below; only the same text (95% or more both ways) or the same agency and title goes under the table.
+  const likely = hits.filter((x) => (x.likely_same_posting || (x.same_body && x.same_text === true)) && !x.previously_skipped
+    && APPLIED.has(String(x.root?.status)));
   if (likely.length) {
-    likely.sort((a, b) => rank(b.root.status) - rank(a.root.status) || a.root.id - b.root.id);
+    likely.sort((a, b) => rank(b.root.status) - rank(a.root.status) || Number(b.same_body) - Number(a.same_body)
+      || a.root.id - b.root.id);
     const e = likely[0];
-    return { verdict: 'in_pipeline', earlier: e.root, evidence: '',
-      needsEarlier: cRefs.length > 0 && !allRefs(e.root).length,
-      note: t('dedupe.note.in_pipeline', { id: e.root.id, agency: who(e.root), status: e.root.status,
-        date: fmtDay(e.root.applied_date ?? e.root.found_at), checked }) };
+    const vars = { id: e.root.id, agency: who(e.root), status: e.root.status,
+      date: fmtDay(e.root.applied_date ?? e.root.found_at), checked };
+    return { verdict: 'in_pipeline', earlier: e.root, evidence: '', similarity: e.body_similarity, sameBody: e.same_body,
+      // A stored copy is what the earlier page said: nothing to open, even when the page is gone.
+      needsEarlier: cRefs.length > 0 && !allRefs(e.root).length && !hasCopy(e.root),
+      note: e.same_body && !e.likely_same_posting
+        ? t('dedupe.note.same_body', { ...vars, pct: Math.round((e.body_similarity ?? 0) * 100) })
+        : t('dedupe.note.in_pipeline', vars) };
   }
-  const suspect = hits.find((x) => x.url_suspect && !x.previously_skipped);
+  const similar = hits.find((x) => x.same_body && !x.previously_skipped && APPLIED.has(String(x.root?.status)));
+  if (similar) {
+    return { verdict: 'keep', earlier: similar.root, evidence: '', similarity: similar.body_similarity, sameBody: true,
+      note: t('dedupe.note.same_body', { id: similar.root.id, agency: who(similar.root), status: similar.root.status,
+        date: fmtDay(similar.root.applied_date ?? similar.root.found_at), checked, pct: Math.round((similar.body_similarity ?? 0) * 100) }) };
+  }
+  const suspect = hits.find((x) => (x.url_suspect || x.same_url_other_text) && !x.previously_skipped);
+  if (suspect?.same_url_other_text) {
+    return { verdict: 'keep', earlier: suspect.root, evidence: '', similarity: suspect.body_similarity,
+      note: t('dedupe.note.same_url_other_text', { id: suspect.id, agency: who(suspect),
+        pct: Math.round((suspect.body_similarity ?? 0) * 100), checked }) };
+  }
   if (suspect) {
     return { verdict: 'keep', earlier: suspect.root, evidence: '',
       note: t('dedupe.note.url_suspect', { id: suspect.id, agency: who(suspect), reason: suspect.url_reason ?? '', checked }) };
@@ -326,27 +385,33 @@ function verdictFor(item, m) {
 
 // A failure (no such row, no tab) is reported in `warn`, never in `note`: the note is what gets
 // appended to the pipeline row.
+const addWarn = (r, w) => { r.warn = r.warn ? `${r.warn}; ${w}` : w; };
 const results = items.map((item) => {
   if (item.error) return { ...item, verdict: 'unknown', note: '', warn: item.error };
   const m = matched[live.indexOf(item)]; // crek-match answers in input order
-  return { ...item, refs: m?.candidate_refs ?? [], ...(m ? verdictFor(item, m) : { verdict: 'unknown', note: '', warn: 'no match output' }) };
+  const r = { ...item, refs: m?.candidate_refs ?? [], ...(m ? verdictFor(item, m) : { verdict: 'unknown', note: '', warn: 'no match output' }) };
+  // Without a stored copy of the earlier entry, its text could not be compared.
+  if (r.earlier && (r.verdict === 'in_pipeline' || (r.verdict === 'keep' && r.note)) && !hasCopy(r.earlier)) {
+    addWarn(r, t('dedupe.warn.no_posting_text', { id: r.earlier.id }));
+  }
+  return r;
 });
 
 // --open-earlier: read the refs of an applied earlier entry from its own page.
 let pendingEarlier = results.filter((r) => r.verdict === 'in_pipeline' && r.needsEarlier && r.earlier?.source_url);
 if (opt.openEarlier) {
   for (const r of pendingEarlier.filter((x) => isLinkedin(x.earlier.source_url))) {
-    r.warn = `--open-earlier: #${r.earlier.id} is on LinkedIn, not opened by the script — compare its refs by hand`
-      + ' (linkedin-mcp or the page in the browser)';
+    addWarn(r, `--open-earlier: #${r.earlier.id} is on LinkedIn, not opened by the script — compare its refs by hand`
+      + ' (linkedin-mcp or the page in the browser)');
   }
   pendingEarlier = pendingEarlier.filter((x) => !isLinkedin(x.earlier.source_url));
 }
 if (opt.openEarlier && pendingEarlier.length) {
   port ??= await findPort();
   if (!port) {
-    for (const r of pendingEarlier) r.warn = 'no browser for --open-earlier';
+    for (const r of pendingEarlier) addWarn(r, 'no browser for --open-earlier');
   } else {
-    const created = await openTab(port);
+    const created = await openWorkTab(port); // in the background, in CREK's work window
     let page;
     try {
       page = await connect(created.webSocketDebuggerUrl);
@@ -364,7 +429,7 @@ if (opt.openEarlier && pendingEarlier.length) {
               note: t('dedupe.note.duplicate', { ...vars, evidence: `${shared.map(fmtRef).join(', ')} (${url})` }) });
           }
         } catch (err) {
-          r.warn = `--open-earlier: ${err.message}`;
+          addWarn(r, `--open-earlier: ${err.message}`);
         }
         await sleep(1500);
       }
@@ -381,6 +446,9 @@ if (opt.json) {
   console.log(JSON.stringify(results.map((r) => ({
     tab: r.tab ?? null, id: r.id ?? null, url: r.url ?? null, verdict: r.verdict, refs: r.refs ?? [],
     apply_urls: r.applyUrls ?? [], earlier_id: r.earlier?.id ?? null, earlier_status: r.earlier?.status ?? null,
+    earlier_has_posting_text: r.earlier ? hasCopy(r.earlier) : null, needs_earlier: Boolean(r.needsEarlier),
+    body_similarity: r.similarity ?? null, same_body: Boolean(r.sameBody),
+    has_posting_text: r.row ? hasCopy(r.row) : null,
     evidence: r.evidence ?? '', note: r.note ? `${today}: ${r.note}` : '', warning: r.warn ?? null,
   })), null, 1));
 } else {

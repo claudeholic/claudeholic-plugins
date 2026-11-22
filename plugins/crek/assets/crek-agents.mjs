@@ -7,9 +7,11 @@
  *   node crek-agents.mjs --config crek.config.json --sync    # the plan, project agent files updated
  *
  * The skills start their agents (job-scan: collecting agents, the login-board agent, deep-read and
- * scoring agents) as CREK's own agent types, defined in the plugin's agents/ directory. The model
- * comes from the config, never from the skill's text: `agents.model` for every role,
- * `agents.roles.<role>` for one role; neither set → `sonnet`, the newest Sonnet.
+ * scoring agents, comparing agents) as CREK's own agent types, defined in the plugin's agents/
+ * directory. The model comes from the config, never from the skill's text: `agents.model` for every
+ * role, `agents.roles.<role>` for one role; neither set → `sonnet`, the newest Sonnet. The comparer
+ * (a yes / no / unsure answer to "is this the posting already in the pipeline?", 1.13) is meant to
+ * be cheap: its default is `haiku`, and only `agents.roles.comparer` changes it.
  *
  * Claude Code lets the session pass a model when it starts an agent, but only as an alias
  * (sonnet, opus, haiku, fable). A full model ID (claude-sonnet-5) or `inherit` can only stand in an
@@ -47,6 +49,8 @@ export const ROLES = {
   collector: { file: 'collector.md', name: 'collector' },
   login_board: { file: 'login-board.md', name: 'login-board' },
   assessor: { file: 'assessor.md', name: 'assessor' },
+  // Its own default, and agents.model does not reach it: a cheap yes / no comparison.
+  comparer: { file: 'comparer.md', name: 'comparer', default: 'haiku', own_default: true },
 };
 /** What the Agent tool's `model` parameter accepts. */
 export const MODEL_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'];
@@ -117,9 +121,9 @@ export function agentPlan(cfg) {
   for (const role of Object.keys(ROLES)) {
     const [configured, from] = typeof roles[role] === 'string' && roles[role].trim()
       ? [roles[role].trim(), `agents.roles.${role}`]
-      : typeof a.model === 'string' && a.model.trim()
+      : typeof a.model === 'string' && a.model.trim() && !ROLES[role].own_default
         ? [a.model.trim(), 'agents.model']
-        : [DEFAULT_MODEL, 'default'];
+        : [ROLES[role].default ?? DEFAULT_MODEL, 'default'];
     if (MODEL_ALIASES.includes(configured)) {
       plan[role] = { subagent_type: `${PLUGIN_NAME}:${ROLES[role].name}`, model: configured, configured, from };
     } else {

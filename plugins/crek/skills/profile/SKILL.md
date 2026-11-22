@@ -12,9 +12,28 @@ only works if "what the candidate can evidence" is a fixed, written list rather 
 model remembers mid-conversation. This skill produces that list.
 
 **The master CV is the only source.** `cv.master` in `crek.config.json` — the CV a stranger would
-receive, the one behind `cv.public_url`. Tailored variants in the CV directory are derived from it
-and must never be read here: a CV written for a posting always covers that posting, so scoring
-against it would return a perfect match every time and mean nothing.
+receive, the one behind `cv.public_url` — or, when the candidate edits it in another format,
+`cv.master_source` (the `.doc` / `.docx` / `.odt` the PDF is exported from). The CVs in the CV
+directory are the archive of what was sent and must never be read here: a CV written for a
+posting always covers that posting, so scoring against it would return a perfect match every time
+and mean nothing.
+
+**The CV and the inventory change together, both ways, and only with the user's yes.** The
+inventory says what the CV claims; when one moves and the other does not, scoring describes a CV
+nobody sends. So:
+
+- **The CV changed** (the check reports a new checksum, or the user says so): rebuild the
+  inventory from it (*Procedure*), then **show the user what that does to the skill list** before
+  writing anything — skills added, removed, a level or a last-used date changed, each with the
+  line of the CV behind it — and write only what the user accepts. A claim the CV dropped is
+  often one that must not come back in a tailored CV either: offer to add it to `cv.rules` as a
+  ban with its exact phrases (`{"rule": "…", "forbid": ["…"]}`), on the user's word.
+- **The skill list is to change** (the user says "I know X now", "drop Y", "Z is expert"): the
+  inventory must stay what the CV shows, so first ask whether the CV should change too, and how —
+  propose the line. Change the inventory only together with the CV (the user edits the master
+  CV; then rebuild from it), never the inventory alone.
+- Nothing is changed in either without the user's explicit agreement; a CV built for a posting
+  between the two changes is rebuilt from the new master CV (cv-factory.md).
 
 ## Procedure
 
@@ -22,10 +41,16 @@ against it would return a perfect match every time and mean nothing.
    is the first run: tell the user, offer the bootstrap interview
    (`../apply/references/bootstrap.md`, which calls this skill at its CV step) and build the
    inventory as part of it. Check `cv.master` exists (absolute, or relative to the config). If anything looks off, run
-   `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-config-check.mjs" crek.config.json`.
+   `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-config-check.mjs" crek.config.json`. When the check says the config is for an older CREK and lists **upgrade steps**, handle them as *Upgrade steps* in the apply skill's Step 0 before going on (the user may defer any).
 
-2. **Extract the text**: `pdftotext -layout <master.pdf> -`. If `pdftotext` is missing, open the PDF
-   in the browser through chrome-shared and read it there.
+2. **Extract the text**: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-cv-master.mjs" text --config
+   crek.config.json` — from `cv.master_source` when it is set (LibreOffice, or `catdoc` for
+   `.doc`), else from the PDF (`pdftotext`); it says which. When `cv.master_source` is newer than
+   the PDF (`crek-cv-master.mjs status`), offer to export the PDF first (`crek-cv-master.mjs export
+   --config crek.config.json --write-master`, on the user's yes — the PDF is what employers get)
+   so the inventory and the PDF describe the same CV. Without the script: `pdftotext -layout
+   <master.pdf> -`; if `pdftotext` is missing, open the PDF in the browser through chrome-shared
+   and read it there.
 
 3. **Build the inventory.** For every skill the CV genuinely claims, record:
    - `name` — as a recruiter would search for it
@@ -49,7 +74,9 @@ against it would return a perfect match every time and mean nothing.
    used but not worth listing. This is the list the reports will quote, so it is worth getting from
    the user rather than inferring.
 
-5. **Write it back** to `profile_inventory` in the config, with `generated_at` and
+5. **Show the changes, then write** — against the inventory there was (when there was one): what
+   is added, removed or changed, as above; the user accepts or corrects. Then write it back to
+   `profile_inventory` in the config, with `generated_at` and
    `source_sha256`, and set `cv.master_sha256` to the same value — the SHA-256 of the master CV
    (`sha256sum <master.pdf>`). Both fields, always together: `crek-config-check.mjs` compares each
    with the file on disk, and the checksum is what lets other skills notice the CV has moved on

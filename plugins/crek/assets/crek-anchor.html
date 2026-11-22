@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <!-- CREK scan anchor: the first tab of a job scan's browser window (skills/job-scan, "One browser
-     window per scan"). It holds the window open while agents work in it, so it says so in large
-     letters. Self-contained: no scripts, no external resources. Colours from the CREK web app
+     window per scan"), opened by assets/crek-window.mjs as crek-anchor.html?scan=<the scan's name>
+     in an isolated context of the scan's own. It holds the window open while agents work in it, so
+     it says so in large letters; the script finds the scan's window again by this URL.
+     Self-contained: no scripts, no external resources. Colours from the CREK web app
      (assets/crek-php/index.php), dark or light after the system setting. -->
 <html lang="en">
 <head>

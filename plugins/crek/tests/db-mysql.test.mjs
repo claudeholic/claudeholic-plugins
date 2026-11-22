@@ -99,6 +99,29 @@ test('mysql: append is one UPDATE (no read first); an unknown status never reach
   assert.equal(calls().length, n, 'refused before the client runs');
 });
 
+test('mysql: posting_text is named only when asked for and present; a write without the column says run init', async () => {
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const sqls = () => readFileSync(process.env.FAKE_MYSQL_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l).sql);
+  const open = () => openDb({ backend: 'mysql', path_or_url: 'mysql://crek@db.example/crek_test', auth: 'crek:x', client: FAKE });
+  writeFileSync(process.env.FAKE_MYSQL_LOG, '');
+  process.env.FAKE_MYSQL_POSTING = '0';
+  try {
+    const old = await open();
+    await old.listJobs();
+    assert.doesNotMatch(sqls().join('\n'), /posting_text/); // a plain read never asks about the column
+    await old.listJobs({ postingText: true });
+    assert.doesNotMatch(sqls().filter((q) => /FROM jobs j/.test(q)).join('\n'), /posting_text/);
+    await assert.rejects(old.updateJob(1, { posting_text: 'text' }), /no posting_text column.*init/);
+    writeFileSync(process.env.FAKE_MYSQL_LOG, '');
+    process.env.FAKE_MYSQL_POSTING = '1';
+    const cur = await open();
+    await cur.listJobs({ postingText: true });
+    assert.match(sqls().find((q) => /FROM jobs j/.test(q)), /'posting_text', j\.posting_text/);
+    await cur.init();
+    assert.match(sqls().find((q) => /CREATE TABLE/.test(q)), /ADD COLUMN posting_text MEDIUMTEXT[\s\S]*PREPARE crek_stmt/);
+  } finally { delete process.env.FAKE_MYSQL_POSTING; }
+});
+
 test('mysql: a client error becomes a readable DbError', async () => {
   process.env.FAKE_MYSQL_FAIL = '1';
   try { await assert.rejects(db.listJobs(), /fake syntax error/); } finally { delete process.env.FAKE_MYSQL_FAIL; }

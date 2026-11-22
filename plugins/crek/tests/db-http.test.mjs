@@ -107,6 +107,24 @@ test('http: contact upsert keeps fields it is not given, even on an overwriting 
   assert.equal(ann.role, 'recruiter');
 });
 
+test('http: an old server (no features) — --search runs here and finds a posting by its URL number', async () => {
+  const db = await openDb({ backend: 'http-api', path_or_url: base, auth: AUTH });
+  const id = await db.insertJob({ title: 'Cloud Developer', source: 'LinkedIn', source_url: 'https://www.linkedin.com/jobs/view/4400000123/' });
+  // The stand-in server ignores ?search= like api.php before crek 1.11 searched titles only.
+  const hits = await db.listJobs({ search: '4400000123' });
+  assert.deepEqual(hits.map((j) => Number(j.id)), [id]);
+  assert.deepEqual((await db.listJobs({ search: 'no-such-thing-xyz' })), []);
+});
+
+test('http: an old server never gets posting_text (it would drop it) and never returns it', async () => {
+  const db = await openDb({ backend: 'http-api', path_or_url: base, auth: AUTH });
+  await assert.rejects(db.updateJob(1, { posting_text: 'Some posting text' }), /older than crek 1\.13/);
+  state.jobs[0].posting_text = 'stored by hand on the server';
+  assert.equal('posting_text' in (await db.listJobs())[0], false);
+  assert.equal('posting_text' in (await db.getJob(1)), false);
+  delete state.jobs[0].posting_text;
+});
+
 test('http: errors are readable', async () => {
   const bad = await openDb({ backend: 'http-api', path_or_url: base, auth: 'wrong:creds' });
   await assert.rejects(bad.listJobs(), /HTTP 401/);

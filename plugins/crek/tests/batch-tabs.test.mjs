@@ -8,7 +8,7 @@ import {
   isSignedInBoard, pauseAfter, tabNumber, parseRows, batchProblems, openBatch, closeTabs,
 } from '../assets/crek-batch-tabs.mjs';
 
-function fakeBrowser({ userWindow = 1, steal = new Set(), stealAlways = false } = {}) {
+function fakeBrowser({ userWindow = 1, steal = new Set(), stealAlways = false, extension = false } = {}) {
   let nextWin = userWindow + 1;
   let nextN = 900;
   let creates = 0;
@@ -29,6 +29,15 @@ function fakeBrowser({ userWindow = 1, steal = new Set(), stealAlways = false } 
       log.push(`create ${url}${newWindow ? ' new-window' : ''}${background ? ' bg' : ''} -> w${window_id}`);
       return t.target_id;
     },
+    // the chrome-shared extension: a background tab in the given window, whatever was clicked
+    createIn: extension ? async (windowId, url) => {
+      creates++;
+      if (stealAlways || steal.has(creates)) lastActive = userWindow;
+      const t = { target_id: `t${creates}`, tab: ++nextN, window_id: windowId, title: `[${nextN}] ${url}`, url };
+      tabs.push(t);
+      log.push(`extension ${url} -> w${windowId}`);
+      return t.target_id;
+    } : undefined,
     async windowOf(id) { return tabs.find((t) => t.target_id === id).window_id; },
     async activate(id) { lastActive = tabs.find((t) => t.target_id === id).window_id; log.push(`activate ${id}`); },
     async close(id) { tabs.splice(tabs.findIndex((t) => t.target_id === id), 1); log.push(`close ${id}`); },
@@ -154,4 +163,32 @@ test('close: by [N] only, never the browser\'s last tab', async () => {
   r = await closeTabs(d, [5]);
   assert.deepEqual(r, { closed: [], missing: [], kept: [5] });
   assert.equal(d.tabs.length, 1);
+});
+
+test('with the chrome-shared extension the later rows go straight into the batch window: no retry, no activation', async () => {
+  const d = fakeBrowser({ extension: true, stealAlways: true }); // the user keeps clicking their own window
+  const r = await openBatch(d, ROWS, { pause: () => 0 });
+  assert.deepEqual(r.tabs.map((t) => t.tab), [901, 902, 903]);
+  assert.ok(d.tabs.filter((t) => t.tab > 900).every((t) => t.window_id === r.window_id));
+  assert.ok(!d.log.some((l) => /^(activate|close)/.test(l)), d.log.join('\n'));
+  assert.deepEqual(d.log.filter((l) => !l.startsWith('sleep')), [
+    'create https://justjoin.it/job-offer/a new-window -> w2',
+    'extension https://www.linkedin.com/jobs/view/1/ -> w2',
+    'extension https://nofluffjobs.com/job/b -> w2',
+  ]);
+  // --append-to the same way
+  const a = await openBatch(d, [{ id: 4, url: 'https://theprotocol.it/x' }], {
+    appendTo: { targetId: r.tabs.at(-1).target_id, windowId: r.window_id }, pause: () => 0,
+  });
+  assert.equal(d.tabs.find((t) => t.target_id === a.tabs[0].target_id).window_id, r.window_id);
+  assert.ok(!d.log.some((l) => /^activate/.test(l)));
+});
+
+test('when the extension gives no tab, the row falls back to the background tab and its checks', async () => {
+  const d = fakeBrowser({ steal: new Set([3]) });
+  d.createIn = async () => null;
+  const r = await openBatch(d, ROWS, { pause: () => 0 });
+  assert.deepEqual(r.tabs.map((t) => t.id), [1, 2, 3]);
+  assert.ok(d.tabs.filter((t) => t.tab > 900).every((t) => t.window_id === r.window_id));
+  assert.ok(d.log.some((l) => /^activate/.test(l)), 'the old retry still works');
 });

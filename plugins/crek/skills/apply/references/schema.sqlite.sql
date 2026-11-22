@@ -2,7 +2,9 @@
 -- Job-pipeline database schema, SQLite dialect: the same three tables and columns as schema.sql
 -- (MySQL / MariaDB), where the status vocabulary and the column comments live.
 -- Executable as it is: node assets/crek-db.mjs --config crek.config.json init
--- Every statement is ... IF NOT EXISTS, so running it again changes nothing.
+-- Every statement is ... IF NOT EXISTS, so running it again changes nothing. A table from before
+-- crek 1.13 lacks posting_text: SQLite has no ADD COLUMN IF NOT EXISTS, so init (crek-db.mjs) adds
+-- it with ALTER TABLE jobs ADD COLUMN posting_text TEXT after running this file.
 --
 -- Differences from MySQL, handled here:
 --   * found_at / updated_at are local time (datetime('now', 'localtime')), like MySQL's
@@ -44,7 +46,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   communication TEXT,
   meetings TEXT,
   found_at TEXT DEFAULT (datetime('now', 'localtime')), -- YYYY-MM-DD HH:MM:SS
-  updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+  updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+  posting_text TEXT                                     -- the posting's own text, CREK posting text (database.md)
 );
 CREATE INDEX IF NOT EXISTS jobs_duplicate_of_id ON jobs (duplicate_of_id);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status);

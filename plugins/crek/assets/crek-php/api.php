@@ -159,13 +159,115 @@ $jobFields = ['title','agency','hiring_company','source','source_url','apply_url
               'work_mode','salary_min_hour','salary_max_hour','salary_min_month','salary_max_month',
               'salary_currency','seniority','technologies','description','match_score','cv_dir','status',
               'applied_date','response_date','my_rate_min','my_rate_max','my_rate_unit',
-              'my_rate_currency','duplicate_of_id','notes','communication','meetings'];
-// The append-only logs (POST jobs/{id}/append).
+              'my_rate_currency','duplicate_of_id','notes','communication','meetings','posting_text'];
+// The append-only logs (POST jobs/{id}/append). posting_text is not one of them.
 $appendFields = ['notes', 'communication', 'meetings', 'description'];
 $jobsSelect = "SELECT j.*, GROUP_CONCAT(c.id) as contact_ids, " . $concatNames . " as contact_names
                FROM jobs j
                LEFT JOIN job_contacts jc ON j.id = jc.job_id
                LEFT JOIN contacts c ON jc.contact_id = c.id";
+
+/** The jobs table's own columns (whatever an older install has), posting_text left out. */
+function crek_job_columns($db, $sqlite) {
+    static $cols = null;
+    if ($cols !== null) return $cols;
+    $cols = [];
+    if ($sqlite) {
+        foreach ($db->query("PRAGMA table_info(jobs)")->fetchAll() as $c) $cols[] = $c['name'];
+    } else {
+        foreach ($db->query("SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jobs' ORDER BY ORDINAL_POSITION")->fetchAll() as $c) $cols[] = $c['name'];
+    }
+    $cols = array_values(array_filter($cols, function ($c) { return $c !== 'posting_text' && preg_match('/^[A-Za-z0-9_]+$/', $c); }));
+    return $cols;
+}
+
+/** The list's SELECT: posting_text read only when asked for — a list never carries the copies. */
+function crek_jobs_select($db, $sqlite, $concatNames, $withPosting, $flags) {
+    $q = $sqlite ? '"' : '`'; // a user's own column may be called `order` or `key`
+    $cols = array_map(function ($c) use ($q) { return "j.$q$c$q"; }, crek_job_columns($db, $sqlite));
+    $has = crek_has_posting($db, $sqlite);
+    // No column list (no rights on information_schema, an odd driver): read the row as before
+    // 1.13 and drop posting_text afterwards (the list's caller does) — never an empty SELECT.
+    if (!$cols) $cols = ['j.*'];
+    if ($withPosting && $has && $cols !== ['j.*']) $cols[] = 'j.posting_text';
+    if ($flags) $cols[] = ($has ? "CASE WHEN j.posting_text IS NOT NULL AND j.posting_text <> '' THEN 1 ELSE 0 END" : '0') . ' AS has_posting_text';
+    return "SELECT " . implode(', ', $cols) . ", GROUP_CONCAT(c.id) as contact_ids, " . $concatNames . " as contact_names
+               FROM jobs j
+               LEFT JOIN job_contacts jc ON j.id = jc.job_id
+               LEFT JOIN contacts c ON jc.contact_id = c.id";
+}
+
+// ---------------------------------------------------------------- posting_text (crek 1.13)
+// The posting's own text in the CREK posting text format (crek-posting-format.mjs): the same limit
+// and the same HTML check as crek-db.mjs. GET jobs leaves it out unless with=posting_text — the web
+// UI loads the whole list on every refresh.
+const CREK_POSTING_LIMIT = 100000;
+const CREK_POSTING_MARK = '[… truncated by CREK at 100000 characters]';
+
+function crek_has_posting($db, $sqlite) {
+    static $has = null;
+    if ($has !== null) return $has;
+    if ($sqlite) {
+        $has = false;
+        foreach ($db->query("PRAGMA table_info(jobs)")->fetchAll() as $c) {
+            if (($c['name'] ?? null) === 'posting_text') $has = true;
+        }
+    } else {
+        $has = (int)$db->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jobs' AND COLUMN_NAME = 'posting_text'")->fetchColumn() > 0;
+    }
+    return $has;
+}
+
+function crek_looks_like_html($text) {
+    // HTML structure, not a tag named in a sentence ("semantic <header>, <nav>"): closing tags,
+    // tags with attributes, line breaks, a script / style / iframe element with its end.
+    $tags = 'p|div|br|li|ul|ol|strong|b|em|i|u|span|a|h[1-6]|table|thead|tbody|tr|td|th|section|article|header|footer|nav|main|img|font|blockquote|pre|code|hr|dl|dt|dd';
+    if (preg_match('/<(script|style|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/i', $text)) return true;
+    $closing = preg_match_all('/<\/(?:' . $tags . ')\s*>/i', $text);
+    $attrs = preg_match_all('/<(?:' . $tags . ')\s+[a-z-]+\s*=\s*["\']?[^<>]*>/i', $text);
+    $breaks = preg_match_all('/<br\s*\/?>/i', $text);
+    if ($closing >= 2 || $attrs >= 3 || $breaks >= 3 || ($closing >= 1 && $closing + $attrs + $breaks >= 3)) return true;
+    return $closing + $attrs + $breaks >= 1 && preg_match_all('/&(?:nbsp|amp|lt|gt|quot|#\d{2,5}|#x[0-9a-f]{2,4});/i', $text) >= 2;
+}
+
+/** The stored value of posting_text, or a 400. Normalised like crek-db.mjs does (whitespace only). */
+function crek_posting_value($value) {
+    if ($value === null || $value === '') return null;
+    if (!is_string($value)) fail(400, 'posting_text must be a string (CREK posting text)');
+    if (crek_looks_like_html($value)) fail(400, 'posting_text must be CREK posting text, not HTML — copy it with crek-posting-text.mjs capture');
+    $s = str_replace(["\r\n", "\r", "\t"], ["\n", "\n", '  '], $value);
+    if (class_exists('Normalizer')) $s = Normalizer::normalize($s, Normalizer::FORM_C);
+    $s = preg_replace('/[\x{00a0}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}]/u', ' ', $s);
+    $s = preg_replace('/[\x00-\x09\x0b-\x1f\x7f\x{200b}\x{feff}]/u', '', $s);
+    $s = preg_replace('/[ ]+$/m', '', $s);
+    $s = preg_replace('/\n{3,}/', "\n\n", $s);
+    $s = trim($s, "\n");
+    if ($s === '') return null;
+    if (!function_exists('mb_strlen')) {
+        if (strlen($s) > CREK_POSTING_LIMIT * 4) fail(400, 'posting_text is longer than ' . CREK_POSTING_LIMIT . ' characters (this server has no mbstring to cut it)');
+        return $s;
+    }
+    if (mb_strlen($s, 'UTF-8') > CREK_POSTING_LIMIT) {
+        $room = CREK_POSTING_LIMIT - mb_strlen(CREK_POSTING_MARK, 'UTF-8') - 2;
+        $cut = mb_substr($s, 0, $room, 'UTF-8');
+        // As crek-posting-format.mjs: at a line, else a word boundary, and no unpaired "**".
+        $nl = mb_strrpos($cut, "\n", 0, 'UTF-8');
+        if ($nl !== false && $nl > $room * 0.9) $cut = mb_substr($cut, 0, $nl, 'UTF-8');
+        else {
+            $sp = mb_strrpos($cut, ' ', 0, 'UTF-8');
+            if ($sp !== false && $sp > $room * 0.9) $cut = mb_substr($cut, 0, $sp, 'UTF-8');
+        }
+        $lines = explode("\n", $cut);
+        $last = array_pop($lines);
+        if (substr_count($last, '**') % 2 === 1) {
+            $i = strrpos($last, '**');
+            $last = substr($last, 0, $i) . substr($last, $i + 2);
+        }
+        $lines[] = $last;
+        $s = rtrim(implode("\n", $lines)) . "\n\n" . CREK_POSTING_MARK;
+    }
+    return $s;
+}
 
 function exists($db, $table, $id) {
     $stmt = $db->prepare("SELECT 1 FROM $table WHERE id = ?");
@@ -185,7 +287,9 @@ try {
     if ($route === 'jobs' && $method === 'GET') {
         $status = $_GET['status'] ?? null;
         $search = $_GET['search'] ?? null;
-        $sql = $jobsSelect;
+        $withPosting = ($_GET['with'] ?? '') === 'posting_text';
+        $flags = ($_GET['flags'] ?? '') === '1';
+        $sql = crek_jobs_select($db, $sqlite, $concatNames, $withPosting, $flags);
         $where = [];
         $params = [];
         if ($status && $status !== 'all') {
@@ -195,18 +299,32 @@ try {
         if ($search) {
             // Also search description and notes: what identifies a role reposted by another
             // agency (undisclosed client, scope, reference number) is written there in prose,
-            // not in the title. Searching titles alone made such duplicates invisible.
+            // not in the title. Searching titles alone made such duplicates invisible. The URLs
+            // too: a board's posting number (LinkedIn's) is only there. in_posting=1 adds the
+            // posting's own text.
             $cols = ['j.title', 'j.hiring_company', 'j.agency', 'j.technologies',
                      'j.description', 'j.notes', 'j.source_url', 'j.apply_url'];
+            if (($_GET['in_posting'] ?? '') === '1' && crek_has_posting($db, $sqlite)) $cols[] = 'j.posting_text';
             $where[] = '(' . implode(' OR ', array_map(function ($c) { return "$c LIKE ?"; }, $cols)) . ')';
             $s = "%$search%";
             $params = array_merge($params, array_fill(0, count($cols), $s));
         }
         if ($where) $sql .= " WHERE " . implode(" AND ", $where);
-        $sql .= " GROUP BY j.id ORDER BY j.found_at DESC";
+        $sql .= " GROUP BY j.id ORDER BY j.found_at DESC, j.id DESC";
+        // Pages (limit / offset, whole numbers only): the copies travel 200 rows at a time, so
+        // the answer never depends on the PHP memory limit.
+        if (isset($_GET['limit']) && preg_match('/^\d{1,5}$/', (string)$_GET['limit'])) {
+            $sql .= ' LIMIT ' . max(1, (int)$_GET['limit']);
+            if (isset($_GET['offset']) && preg_match('/^\d{1,9}$/', (string)$_GET['offset'])) $sql .= ' OFFSET ' . (int)$_GET['offset'];
+        }
         $stmt = $db->prepare($sql);
         $stmt->execute($params);
-        echo json_encode($stmt->fetchAll());
+        $list = $stmt->fetchAll();
+        if (!$withPosting) {
+            foreach ($list as &$row) unset($row['posting_text']);
+            unset($row);
+        }
+        echo json_encode($list);
 
     } elseif (preg_match('#^jobs/(\d+)$#', $route, $m) && $method === 'GET') {
         $stmt = $db->prepare("$jobsSelect WHERE j.id = ? GROUP BY j.id");
@@ -217,6 +335,12 @@ try {
 
     } elseif ($route === 'jobs' && $method === 'POST') {
         $data = body();
+        if (array_key_exists('posting_text', $data)) {
+            $data['posting_text'] = crek_posting_value($data['posting_text']);
+            if ($data['posting_text'] !== null && !crek_has_posting($db, $sqlite)) {
+                fail(409, 'column posting_text missing — run the ALTER from assets/crek-php/README.md');
+            }
+        }
         $cols = []; $placeholders = []; $vals = [];
         foreach ($jobFields as $f) {
             if (isset($data[$f]) && $data[$f] !== '') {
@@ -239,6 +363,10 @@ try {
     } elseif (preg_match('#^jobs/(\d+)$#', $route, $m) && $method === 'PUT') {
         $id = $m[1];
         $data = body();
+        if (array_key_exists('posting_text', $data)) {
+            $data['posting_text'] = crek_posting_value($data['posting_text']);
+            if (!crek_has_posting($db, $sqlite)) fail(409, 'column posting_text missing — run the ALTER from assets/crek-php/README.md');
+        }
         if (array_key_exists('status', $data)) check_status($data['status']);
         check_types($data);
         if (!exists($db, 'jobs', $id)) fail(404, 'no such job');
@@ -320,6 +448,12 @@ try {
         $stats['by_source'] = $db->query("SELECT source, COUNT(*) as count FROM jobs GROUP BY source ORDER BY count DESC")->fetchAll();
         $stats['avg_match'] = $db->query("SELECT ROUND(AVG(CASE WHEN match_score > 10 THEN match_score / 10.0 ELSE match_score END), 1) FROM jobs WHERE match_score IS NOT NULL")->fetchColumn();
         $stats['contacts_count'] = $db->query("SELECT COUNT(*) FROM contacts")->fetchColumn();
+        // What this API can do (crek-db.mjs reads it): an older api.php has no features, so the
+        // plugin searches on its side and never sends it posting_text.
+        $hasPosting = crek_has_posting($db, $sqlite);
+        $stats['features'] = array_merge(['append', 'search_urls', 'paging', 'flags'], $hasPosting ? ['search_posting', 'posting_text'] : []);
+        $stats['posting_text'] = ['column' => $hasPosting,
+            'rows_with_text' => $hasPosting ? (int)$db->query("SELECT COUNT(*) FROM jobs WHERE posting_text IS NOT NULL AND posting_text <> ''")->fetchColumn() : 0];
         echo json_encode($stats);
 
     } else {

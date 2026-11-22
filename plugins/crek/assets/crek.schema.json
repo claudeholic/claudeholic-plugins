@@ -20,6 +20,11 @@
       "const": 2,
       "description": "Config format version. The plugin migrates older files on first run."
     },
+    "crek_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "The CREK version this config was last brought up to (added in 1.13.0; not set — a config from before 1.13.0). When the plugin is newer, crek-config-check lists the upgrade steps of every version in between (assets/migrations.json) and the skills go through them with the user; then crek-config-check.mjs --mark-migrated sets this field to the plugin's version. The bootstrap interview writes the current version."
+    },
     "candidate": {
       "type": "object",
       "description": "Who is applying. Goes into application forms verbatim.",
@@ -254,7 +259,8 @@
                   "type": "array",
                   "items": {
                     "type": "string"
-                  }
+                  },
+                  "description": "Role families the candidate does not want. A posting of such a family is scored with a minus of one point (like a blocker, named in Cons) — it is not dropped by its title unless criteria.title_filter says so (include_avoid_families)."
                 }
               }
             },
@@ -269,6 +275,103 @@
               "type": "string"
             }
           }
+        },
+        "title_filter": {
+          "type": "object",
+          "description": "Dropping postings by their title before anything else is read (job-scan step 4). Not set: on, with no phrases of its own and include_avoid_families — a title of a role family in criteria.soft.role_families.avoid is dropped (the behaviour before 1.13). enabled: false — every posting of a board's result list goes on to the archive check and the deep read; oddly named roles are often the interesting ones. Closed postings and postings closed to the candidate's country are dropped either way.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "false — no title is dropped; role_families.avoid then works only as a minus in the score."
+            },
+            "require_any": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "When not empty, a title must contain at least one of these phrases (case-insensitive, at word edges) to go on."
+            },
+            "reject_any": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "A title containing one of these phrases (case-insensitive, at word edges) is dropped."
+            },
+            "include_avoid_families": {
+              "type": "boolean",
+              "default": true,
+              "description": "true — a title of a role family in criteria.soft.role_families.avoid is dropped too; false — such a posting goes on and gets its minus in the score."
+            }
+          }
+        },
+        "seniority": {
+          "type": "object",
+          "description": "The level of role the candidate is after. enabled: true — a posting whose level is stated (title or body) and is not one of target costs one point, like a blocker, named in Cons; a posting that states no level costs nothing. Not set or enabled: false — the level is not scored at all.",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false
+            },
+            "target": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "intern",
+                  "junior",
+                  "mid",
+                  "senior",
+                  "lead",
+                  "principal",
+                  "head"
+                ]
+              },
+              "description": "Accepted levels, e.g. [\"mid\", \"senior\"]."
+            }
+          }
+        },
+        "penalty_phrases": {
+          "type": "array",
+          "description": "Phrases that pull a posting's score down hard, each by its own number of points — for kinds of role the candidate does not want whatever the coverage (e.g. AI training data, evaluating AI-generated code). Applied at the very END of the analysis, after the score (scoring.md, Step 6): searched in the title and the posting's text, case-insensitive, at word edges; the penalties of every phrase found add up; the score never goes below 1; every hit is named in Cons. Empty or not set: off.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "phrase",
+              "penalty"
+            ],
+            "properties": {
+              "phrase": {
+                "type": "string",
+                "minLength": 1
+              },
+              "penalty": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9,
+                "description": "Points taken off the score."
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          },
+          "examples": [
+            [
+              {
+                "phrase": "data annotation",
+                "penalty": 3
+              }
+            ]
+          ]
         },
         "languages": {
           "type": "object",
@@ -332,7 +435,7 @@
     },
     "cv": {
       "type": "object",
-      "description": "The master CV is the single source of truth for what the candidate can claim. Tailored variants are derived from it and never feed back into scoring — otherwise a CV written for a posting would always 'match' it.",
+      "description": "The master CV is the single source of truth for what the candidate can claim. Every CV sent for a posting is built anew from the plugin's template (assets/cv-template) with content taken from the master CV and profile_inventory only — never from an earlier tailored CV: the directories in cv.dir are the archive of what was sent, never templates. Tailored CVs never feed back into scoring — otherwise a CV written for a posting would always 'match' it.",
       "required": [
         "master"
       ],
@@ -340,29 +443,101 @@
       "properties": {
         "master": {
           "type": "string",
-          "description": "Path to the master CV (PDF), absolute or relative to crek.config.json. The one a stranger would get."
+          "description": "Path to the master CV (PDF), absolute or relative to crek.config.json. The one a stranger would get. When the candidate edits it in another format, cv.master_source names that file and crek-cv-master.mjs exports this PDF from it."
         },
         "master_sha256": {
           "type": "string",
           "description": "SHA-256 of the master CV when the inventory was last built (crek:profile writes it together with profile_inventory.source_sha256). A mismatch with the file on disk means the inventory is stale."
         },
+        "master_source": {
+          "type": "string",
+          "description": "The file the candidate edits the master CV in (.doc, .docx, .odt), absolute or relative to crek.config.json. Optional. crek-config-check warns when it is newer than cv.master; assets/crek-cv-master.mjs exports cv.master from it (LibreOffice) and reads its text for crek:profile."
+        },
+        "language": {
+          "type": "string",
+          "default": "en",
+          "description": "Language of the CVs CREK builds: a language code (\"en\", \"pl\", …) — every CV in that language, whatever the posting's; \"posting\" — the posting's language; \"ask\" — ask the user for each posting. Not set: \"en\". Independent of presentation.language (the language of reports)."
+        },
+        "photo": {
+          "type": "string",
+          "description": "Photo for the CV (JPEG), absolute or relative to crek.config.json; copied into each CV's directory as foto.jpeg. Not set: CVs without a photo. Left out for employers whose market expects none (cv-factory.md)."
+        },
         "dir": {
           "type": "string",
-          "description": "Directory holding one subdirectory per application, named <Company>_<job id>; absolute or relative to crek.config.json. Optional, but every tailored CV needs a home (crek-config-check warns when it is missing)."
+          "description": "Directory holding one subdirectory per application, named <Company>_<job id> — the archive of what was sent (CV, cover letter, crek-build.json), never a source for a new CV; absolute or relative to crek.config.json. Optional, but every tailored CV needs a home (crek-config-check warns when it is missing)."
         },
         "public_url": {
           "type": "string"
         },
-        "build_template": {
-          "type": "string",
-          "description": "Path to the build_cv.py used as the starting point for new variants."
-        },
         "rules": {
           "type": "array",
-          "description": "Candidate-specific truths about what may and may not appear on a CV, e.g. an employer to omit, a technology not to list until actually learned.",
+          "description": "Candidate-specific truths about what may and may not appear on a CV, e.g. an employer to omit, a claim withdrawn from the master CV. The one place for such bans. An item is prose (a string, checked by the model's review of the CV text) or an object: rule — the prose; forbid — phrases that must never appear in a CV's visible text, checked mechanically by assets/crek-cv-check.mjs before the PDF is printed, before the CV is shown to the user and right before it is uploaded (a string is a literal phrase, case-insensitive, at word edges; {\"regex\": …} an advanced regular expression); since — when the rule was added.",
           "items": {
-            "type": "string"
-          }
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rule"
+                ],
+                "properties": {
+                  "rule": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "forbid": {
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "A literal phrase: case-insensitive, any run of whitespace matches, never part of a longer word."
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "regex"
+                          ],
+                          "properties": {
+                            "regex": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "flags": {
+                              "type": "string",
+                              "pattern": "^[imsu]*$"
+                            }
+                          },
+                          "description": "Advanced: a regular expression (JavaScript syntax)."
+                        }
+                      ]
+                    }
+                  },
+                  "since": {
+                    "type": "string",
+                    "format": "date"
+                  }
+                }
+              }
+            ]
+          },
+          "examples": [
+            [
+              "Never list an employer shorter than three months.",
+              {
+                "rule": "Never claim a team size you did not lead.",
+                "forbid": [
+                  "team of 50"
+                ],
+                "since": "2026-01-15"
+              }
+            ]
+          ]
         }
       }
     },
@@ -502,13 +677,20 @@
       "description": "How the pipeline is kept. The mechanics are the plugin's; these are the candidate's habits.",
       "additionalProperties": false,
       "properties": {
-        "silence_means": {
+        "silence_after_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 21,
+          "description": "After how many days without contact from the other side an application (status applied or interview, no meeting ahead) counts as silent. Checked at reviews and reports (assets/crek-silence.mjs)."
+        },
+        "silence_status": {
           "enum": [
-            "rejection",
-            "pending"
+            "rejected",
+            "closed",
+            "keep"
           ],
-          "default": "rejection",
-          "description": "What an employer going quiet means. 'rejection' treats the role as dead and moves on; 'pending' keeps it open and worth tracking."
+          "default": "keep",
+          "description": "What a silent application becomes: rejected — a silent rejection (counts in criteria.blockers.exclude_rejecting_companies like any other); closed — nobody's no, never counted against the company; keep — the status stays, the report only lists it. The row gets a dated note (note.silent_rejection / note.silent_closed) and the user is told what was closed."
         },
         "follow_ups": {
           "enum": [
@@ -579,6 +761,9 @@
                   },
                   "listing": {
                     "$ref": "#/$defs/listing"
+                  },
+                  "posting": {
+                    "$ref": "#/$defs/posting"
                   }
                 }
               }
@@ -623,6 +808,9 @@
                   },
                   "listing": {
                     "$ref": "#/$defs/listing"
+                  },
+                  "posting": {
+                    "$ref": "#/$defs/posting"
                   }
                 }
               }
@@ -663,6 +851,9 @@
               },
               "listing": {
                 "$ref": "#/$defs/listing"
+              },
+              "posting": {
+                "$ref": "#/$defs/posting"
               }
             }
           }
@@ -671,7 +862,7 @@
     },
     "browser": {
       "type": "object",
-      "description": "Browsers CREK works in. Set up and verified with the crek:browsers skill (assets/crek-browsers.mjs).",
+      "description": "Browsers CREK works in. Set up and verified with the crek:browsers skill (assets/crek-browsers.mjs). In chrome-shared CREK keeps to its own windows (since 1.13, assets/crek-window.mjs): the presentation window of a batch (crek-batch-tabs.mjs; the user's, no agent works there), the work window in the shared profile (every application form with or without a login, the boards behind the login, CV previews, the scripts' own tabs) and one window per scan in an isolated context of its own; the work window and a scan's window open behind the user's window, without the focus. Not configurable.",
       "additionalProperties": false,
       "properties": {
         "browsers": {
@@ -833,7 +1024,7 @@
     },
     "agents": {
       "type": "object",
-      "description": "The model CREK's agents run on (added in 1.12.3). The skills start their agents — in a scan the collecting agents, the login-board agent and the deep-read and scoring agents — as CREK's own agent types (the plugin's agents/ directory), with the model from here; assets/crek-agents.mjs turns this block into the agent type and model for each role. The main session keeps the model the user picked. Not set: every role on sonnet, the newest Sonnet.",
+      "description": "The model CREK's agents run on (added in 1.12.3). The skills start their agents — in a scan the collecting agents, the login-board agent, the deep-read and scoring agents and the cheap comparing agents — as CREK's own agent types (the plugin's agents/ directory), with the model from here; assets/crek-agents.mjs turns this block into the agent type and model for each role. The main session keeps the model the user picked. Not set: every role on sonnet, the newest Sonnet — except comparer, which runs on haiku unless agents.roles.comparer says otherwise (agents.model does not change it).",
       "additionalProperties": false,
       "properties": {
         "model": {
@@ -842,7 +1033,7 @@
         },
         "roles": {
           "type": "object",
-          "description": "A different model for one role. Roles: collector — the scan agents on boards without a login; login_board — the one scan agent on the boards behind the user's login (LinkedIn, Indeed); assessor — the agents that deep-read and score shortlisted postings.",
+          "description": "A different model for one role. Roles: collector — the scan agents on boards without a login; login_board — the one scan agent on the boards behind the user's login (LinkedIn, Indeed); assessor — the agents that deep-read and score shortlisted postings; comparer — the agents that answer yes / no / unsure to \"is this the posting already in the pipeline?\" for likely repeats, so they are not deep-read and scored again (default haiku).",
           "additionalProperties": false,
           "properties": {
             "collector": {
@@ -852,6 +1043,9 @@
               "$ref": "#/$defs/agent_model"
             },
             "assessor": {
+              "$ref": "#/$defs/agent_model"
+            },
+            "comparer": {
               "$ref": "#/$defs/agent_model"
             }
           }
@@ -1000,6 +1194,51 @@
         "opus",
         "inherit"
       ]
+    },
+    "posting": {
+      "type": "object",
+      "description": "Where a board's posting page keeps the posting's own text, for the copy in jobs.posting_text (assets/crek-posting-text.mjs). Without it the copy goes by the page's JSON-LD JobPosting, then by a heuristic (marked method: heuristic).",
+      "additionalProperties": false,
+      "properties": {
+        "selector": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "CSS selectors of the container, the first that matches wins."
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "CSS selectors cut out of the container (similar offers, Apply buttons, share widgets)."
+        },
+        "drop_lines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Regular expressions (case-insensitive) of whole lines of the copy that change from day to day on this board — 'valid for 12 more days', a vacancy counter — left out so that the same posting gives the same copy tomorrow. Generic ones (relative publication times, applicant and view counters) apply to every board."
+        },
+        "jsonld": {
+          "type": "boolean",
+          "description": "true — the page carries a JSON-LD JobPosting worth using (and checked against the selector's copy); false — never use the page's JSON-LD for this board (skip that step)."
+        },
+        "strategy": {
+          "type": "string",
+          "description": "A named container rule built into the copy script for boards whose markup has no stable selectors (e.g. linkedin)."
+        },
+        "verified": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
     }
   }
 }

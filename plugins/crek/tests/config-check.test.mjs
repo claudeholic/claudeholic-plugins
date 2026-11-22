@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../assets/crek-config-check.mjs', import.meta.url));
+const PLUGIN_VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), 'utf8')).version;
 const SCHEMA = JSON.parse(readFileSync(fileURLToPath(new URL('../assets/crek.schema.json', import.meta.url)), 'utf8'));
 let dir;
 
@@ -96,7 +97,7 @@ test('http-api: a missing db.token is a warning (old api.php still works), a sho
   r = check({ ...BASE, db: { ...BASE.db, token: 'short' } });
   assert.equal(r.code, 0);
   assert.match(r.out, /WARNING\s+db\.token has 5 characters/);
-  r = check({ ...BASE, db: { ...BASE.db, token: 'f'.repeat(64) } });
+  r = check({ ...BASE, crek_version: PLUGIN_VERSION, db: { ...BASE.db, token: 'f'.repeat(64) } });
   assert.doesNotMatch(r.out, /db\.token/);
   r = check({ ...BASE, db: { backend: 'http-api', path_or_url: 'http://crek.example.org/api.php', token: 'f'.repeat(64) } });
   assert.match(r.out, /WARNING\s+db\.path_or_url is plain http/);
@@ -166,4 +167,88 @@ test('boards: a listing with an unknown stop rule is an error, a known one passe
   r = check({ ...BASE, boards: { extra: [{ key: 'acme_jobs', name: 'Acme Jobs', url: 'https://jobs.example.org', listing: { stop_rule: 'whenever' } }] } });
   assert.equal(r.code, 1);
   assert.match(r.out, /ERROR\s+boards\.extra\[0\]\.listing\.stop_rule is "whenever"/);
+});
+
+// ---------------------------------------------------------------- 1.13 fields
+
+const V113 = {
+  ...BASE,
+  crek_version: PLUGIN_VERSION,
+  cv: { master: 'cv.pdf', dir: 'CV', language: 'en', rules: ['No employer shorter than 3 months.', { rule: 'Never claim a team size you did not lead.', forbid: ['team of 50'], since: '2026-01-15' }] },
+  criteria: {
+    ...BASE.criteria,
+    title_filter: { enabled: false },
+    seniority: { enabled: false },
+    penalty_phrases: [{ phrase: 'data annotation', penalty: 3 }],
+  },
+  pipeline: { silence_after_days: 21, silence_status: 'rejected', follow_ups: 'never' },
+};
+
+test('1.13: a config in the new format passes with no warning about its new fields', () => {
+  const { code, out } = check(V113);
+  assert.equal(code, 0, out);
+  assert.doesNotMatch(out, /build_template|silence_means|title_filter|penalty_phrases|seniority|cv\.language|silence_status/);
+  assert.doesNotMatch(out, /no cv\.rules item has "forbid"/);
+});
+
+test('1.13: build_template and silence_means are reported with what to do instead', () => {
+  const { code, out } = check({ ...V113, cv: { ...V113.cv, build_template: 'CV/Base/build_cv.py' }, pipeline: { silence_means: 'rejection' } });
+  assert.equal(code, 0, out);
+  assert.match(out, /WARNING\s+cv\.build_template was removed in 1\.13 — every CV is built from the plugin template/);
+  assert.match(out, /WARNING\s+pipeline\.silence_means was replaced in 1\.13 .*"silence_after_days": 21 and "silence_status": "rejected"/);
+  assert.match(check({ ...V113, pipeline: { silence_means: 'pending' } }).out, /set "silence_status": "keep"/);
+});
+
+test('1.13: wrong values of the new fields are errors', () => {
+  const bad = (patch) => check({ ...V113, ...patch });
+  let r = bad({ pipeline: { silence_after_days: 0, silence_status: 'ignored' } });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /ERROR\s+pipeline\.silence_after_days must be a whole number/);
+  assert.match(r.out, /ERROR\s+pipeline\.silence_status is "ignored"/);
+  r = bad({ criteria: { ...V113.criteria, penalty_phrases: [{ phrase: 'RLHF', penalty: 0 }, { penalty: 2 }] } });
+  assert.match(r.out, /ERROR\s+criteria\.penalty_phrases\[0\] \("RLHF"\): penalty must be a whole number/);
+  assert.match(r.out, /ERROR\s+criteria\.penalty_phrases\[1\] needs a phrase/);
+  r = bad({ criteria: { ...V113.criteria, seniority: { enabled: true, target: ['expert'] }, title_filter: { enabled: 'no', reject_any: [''] } } });
+  assert.match(r.out, /ERROR\s+criteria\.seniority\.target must list levels/);
+  assert.match(r.out, /ERROR\s+criteria\.title_filter\.enabled must be true or false/);
+  assert.match(r.out, /ERROR\s+criteria\.title_filter\.reject_any must be a list/);
+  r = bad({ cv: { ...V113.cv, language: 'English please', rules: [{ forbid: ['x'] }] } });
+  assert.match(r.out, /ERROR\s+cv\.language is "English please"/);
+  assert.match(r.out, /ERROR\s+cv\.rules\[0\]/);
+});
+
+test('1.13: a field cv does not have is a warning', () => {
+  const { code, out } = check({ ...V113, cv: { ...V113.cv, public_url_note: 'x' } });
+  assert.equal(code, 0);
+  assert.match(out, /WARNING\s+cv\.public_url_note is not a field of the format/);
+});
+
+test('1.13: the schema has the new fields and none of the removed ones', () => {
+  const cv = SCHEMA.properties.cv.properties;
+  assert.equal(cv.build_template, undefined);
+  for (const f of ['language', 'master_source', 'photo', 'rules']) assert.ok(cv[f], f);
+  assert.equal(cv.rules.items.oneOf.length, 2);
+  const pl = SCHEMA.properties.pipeline.properties;
+  assert.equal(pl.silence_means, undefined);
+  assert.equal(pl.silence_after_days.default, 21);
+  assert.deepEqual(pl.silence_status.enum, ['rejected', 'closed', 'keep']);
+  const cr = SCHEMA.properties.criteria.properties;
+  for (const f of ['title_filter', 'seniority', 'penalty_phrases']) assert.ok(cr[f], f);
+  assert.ok(SCHEMA.$defs.posting.properties.selector);
+});
+
+test('a git repository: CREK working directories that git would pick up are named (the backups hold passwords)', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'crek-test-gitwork-'));
+  try {
+    if (spawnSync('git', ['init', '-q', repo]).status !== 0) return; // no git: nothing to test
+    writeFileSync(join(repo, 'cv.pdf'), '%PDF-1.4 test');
+    mkdirSync(join(repo, 'tmp', 'crek-backups'), { recursive: true });
+    const path = join(repo, 'crek.config.json');
+    writeFileSync(path, JSON.stringify({ ...BASE, crek_version: PLUGIN_VERSION }), { mode: 0o600 });
+    let out = spawnSync(process.execPath, [SCRIPT, path], { encoding: 'utf8' }).stdout;
+    assert.match(out, /WARNING\s+git would pick up tmp\/crek-backups\/ \(copies of the config, passwords included\)/);
+    writeFileSync(join(repo, '.gitignore'), 'tmp/\n');
+    out = spawnSync(process.execPath, [SCRIPT, path], { encoding: 'utf8' }).stdout;
+    assert.doesNotMatch(out, /git would pick up/);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });

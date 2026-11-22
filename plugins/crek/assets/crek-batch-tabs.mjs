@@ -11,16 +11,22 @@
  * --rows is a JSON array in TABLE ORDER: [{"id":1188,"url":"https://..."}] (or "source_url", or
  * plain URL strings), "-" for stdin. `open` creates the batch in the browser chrome-shared keeps
  * running (CDP, port 9226), in the shared logged-in profile — the profile whose tabs carry the
- * `[N]` title prefix the user points at — and in ONE window of its own:
+ * `[N]` title prefix the user points at — and in ONE window of its own, the presentation window:
+ * the user's to look at, never the work window of CREK's agents (crek-window.mjs) and never a
+ * scan's window:
  *
  *   - the first row opens a new window (Target.createTarget with newWindow: true); every later row
  *     opens as a background tab of that window, so the tab strip runs in the table's order and the
  *     [N] numbers grow in the same order;
- *   - Chrome puts a new tab into the last active window of the profile, so after every tab the
- *     script asks which window it landed in (Browser.getWindowForTarget). A tab in the wrong window
- *     is closed again, the batch window is brought forward (Target.activateTarget on the batch's
- *     last tab) and the row is opened once more; when that fails too, every tab of this run is
- *     closed and the script exits 3 — the batch opens whole and in order, or not at all;
+ *   - a later row goes into that window through the chrome-shared extension that numbers the tabs
+ *     (chrome.tabs.create with the window's id, as crek-window.mjs does) — exact, whatever window
+ *     the user clicked into meanwhile, and without taking the focus;
+ *   - without the extension, Chrome puts a new tab into the last active window of the profile, so
+ *     after every tab the script asks which window it landed in (Browser.getWindowForTarget). A tab
+ *     in the wrong window is closed again, the batch window is brought forward
+ *     (Target.activateTarget on the batch's last tab) and the row is opened once more; when that
+ *     fails too, every tab of this run is closed and the script exits 3 — the batch opens whole and
+ *     in order, or not at all;
  *   - tabs open one after another, each loaded (document.readyState) before the next. After a
  *     board the user is signed in to (LinkedIn, Indeed, --paced-hosts) the script waits a random
  *     2–4 s (the pace for showing a batch; browsing and reading those boards keep the 3–6 s of
@@ -44,6 +50,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORTS, findPort, browserVersion, connect, navigableUrl, sleep } from './crek-cdp.mjs';
+import { cdpDriver as windowDriver, extOpenIn } from './crek-window.mjs';
 
 // ---------------------------------------------------------------- pure helpers (tested)
 
@@ -116,7 +123,8 @@ export function batchProblems(batch, tabs) {
 
 /**
  * Open `rows` in one window, in order. `d` is the browser driver (cdpDriver below, a fake in the
- * tests): create, windowOf, activate, close, waitLoaded, tabNumberOf, sleep.
+ * tests): create, windowOf, activate, close, waitLoaded, tabNumberOf, sleep, and createIn
+ * (windowId, url) → targetId, or null without the chrome-shared extension.
  * `appendTo` = {targetId, windowId}: add to that window instead of opening a new one.
  * Returns {window_id, tabs: [{pos, id, url, target_id, tab, loaded}], warnings}; throws (after
  * closing every tab it opened) when a tab cannot be kept in the batch window.
@@ -135,7 +143,12 @@ export async function openBatch(d, rows, { appendTo = null, pause = (url) => pau
         id = await d.create({ url: row.url, newWindow: true, ...base, ...(focus === false ? { focus: false } : {}) });
         windowId = await d.windowOf(id);
       } else {
-        id = await d.create({ url: row.url, background: true, ...base });
+        id = null;
+        if (d.createIn && !base.browserContextId) {
+          id = await d.createIn(windowId, row.url).catch(() => null);
+          if (id && (await d.windowOf(id)) !== windowId) { await d.close(id); id = null; }
+        }
+        id ??= await d.create({ url: row.url, background: true, ...base });
         if ((await d.windowOf(id)) !== windowId) {
           await d.close(id);
           await d.activate(last);
@@ -174,9 +187,18 @@ export async function cdpDriver(port) {
   const { webSocketDebuggerUrl } = await browserVersion(port);
   if (!webSocketDebuggerUrl) throw new Error('no browser endpoint in /json/version');
   const b = await connect(webSocketDebuggerUrl);
+  const w = await windowDriver(port);
+  let noExtension = false;
   const d = {
     browser: b,
     async create(params) { return (await b.send('Target.createTarget', params)).targetId; },
+    /** A background tab in the window, through the chrome-shared extension; null without it. */
+    async createIn(windowId, url) {
+      if (noExtension) return null;
+      const r = await extOpenIn(w, windowId, url);
+      if (!r) noExtension = true;
+      return r?.target_id ?? null;
+    },
     async windowOf(targetId) { return (await b.send('Browser.getWindowForTarget', { targetId })).windowId; },
     async activate(targetId) { if (targetId) await b.send('Target.activateTarget', { targetId }); },
     async close(targetId) { await b.send('Target.closeTarget', { targetId }); },
@@ -212,7 +234,7 @@ export async function cdpDriver(port) {
       }
       return out;
     },
-    close_connection() { b.close(); },
+    async close_connection() { b.close(); await w.release().catch(() => {}); },
   };
   return d;
 }
@@ -340,7 +362,7 @@ async function main(argv) {
     }
     return check.problems.length ? 4 : 0;
   } finally {
-    d.close_connection();
+    await d.close_connection();
   }
 }
 

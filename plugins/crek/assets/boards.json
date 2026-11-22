@@ -41,6 +41,19 @@
         "limit": null,
         "verified": "checked on the site 2026-11-08 (sortBy=newest and published-date=7 confirmed; 1/14/30 read from the filter labels)",
         "notes": "'Best match' (sortBy=match) only with a search phrase. sortBy and published-date combine. No promoted labels seen; date order not checked."
+      },
+      "posting": {
+        "selector": [
+          "div:has(> * > * > * > h1) > :nth-child(-n+2)"
+        ],
+        "exclude": [],
+        "jsonld": true,
+        "verified": "not verified on a live page — from sample pages read in 11.2026 (the h1 four levels below the posting stack, whose first two children are the header and the description; JSON-LD not checked)",
+        "notes": "The third child of the stack repeats the salary widget and the fourth lists similar offers: both left out by taking the first two children only.",
+        "drop_lines": [
+          "^(new|nowa|nowość)$",
+          "^\\d+ (days|day|dni|dzień) (left|zostało|pozostało)$"
+        ]
       }
     },
     {
@@ -65,6 +78,19 @@
         "limit": null,
         "verified": "checked on the site 2026-11-08 (sort=newest / salary-desc / salary-asc confirmed; no publication-date filter in the job search)",
         "notes": "The 'Data aplikacji' filter belongs to the candidate's own applications, not to the job search. Whether sort=newest is strictly by date was not established."
+      },
+      "posting": {
+        "selector": [
+          "div:has(> * > * > * > * > * > h1)"
+        ],
+        "exclude": [],
+        "jsonld": true,
+        "verified": "not verified on a live page — from sample pages read in 11.2026 (the posting block six levels above the h1; JSON-LD not checked)",
+        "notes": "The location badge holds a hidden list of all regions: left out as invisible. Similar offers come after the block.",
+        "drop_lines": [
+          "^(oferta )?(wygasa|expires) (za|in) \\d+ (dni|dzień|days?)$",
+          "^(new|nowa)$"
+        ]
       }
     },
     {
@@ -116,6 +142,18 @@
         "limit": null,
         "verified": "checked on the site 2026-11-08 (sort=date / sort=salary and pageNumber confirmed; no publication-date filter)",
         "notes": "No sponsored labels seen in a short look; date order not checked programmatically."
+      },
+      "posting": {
+        "selector": [
+          "div:has(> * > * > * > * > h1)"
+        ],
+        "exclude": [],
+        "jsonld": true,
+        "verified": "not verified on a live page — from sample pages read in 11.2026 (the posting block five levels above the h1; JSON-LD not checked)",
+        "notes": "The block ends with the apply panel's 'zapisz' / 'Aplikuj' buttons (buttons are never copied); 'Wybraliśmy dla Ciebie' is outside it.",
+        "drop_lines": [
+          "^(ważna jeszcze|expires in|wygasa za) \\d+ (dni|dzień|days?)$"
+        ]
       }
     },
     {
@@ -198,6 +236,25 @@
         "limit": null,
         "verified": "checked on the site 2026-11-08 (no sort switch; time filter 24h/3/7/14/30 days seen with counts; its URL parameter not found)",
         "notes": "Paid 'Superoferta' postings are pushed to the top regardless of date: never stop on dates here, go through the whole filtered list."
+      },
+      "posting": {
+        "selector": [
+          "[data-test=\"section-offerview\"] > div:first-child"
+        ],
+        "exclude": [
+          "[data-test=\"ai-section\"]",
+          "[data-test=\"section-quick-applying-footer\"]",
+          "[data-test*=\"breadcrumb\"]"
+        ],
+        "jsonld": true,
+        "verified": "not verified on a live page — from sample pages read in 11.2026 (sections section-offerHeader, work-conditions, section-responsibilities, section-requirements, section-offered, about-us-extended; JSON-LD not checked)",
+        "notes": "Never copy the quick-apply section: it holds the candidate's own name, phone and e-mail. Words of adjacent elements used to glue here (innerText): the walker's separator rule keeps them apart.",
+        "drop_lines": [
+          "^ważna jeszcze \\d+ (dni|dzień|godzin[ay]?)$",
+          "^\\d+ wakat(y|ów)?$",
+          "^rekrutujemy kandydatów( \\d+ wakat(y|ów)?)?$",
+          "^(nowa|new)$"
+        ]
       }
     },
     {
@@ -205,7 +262,21 @@
       "name": "inhire.io",
       "url": "https://inhire.io/",
       "region": "pl",
-      "notes": "Refs: look for 'ID oferty' / reference in the body and the ATS id behind 'Aplikuj'."
+      "notes": "The site search does not work: do not rely on it. Enter through the categories that match the candidate's role families and go through the offers one by one; check whether a posting shows its publication date (when it does not, say so in the scan report). Refs: look for 'ID oferty' / reference in the body and the ATS id behind 'Aplikuj'.",
+      "listing": {
+        "stop_rule": "low_quality",
+        "sort": [],
+        "default_sort": null,
+        "date_sort": null,
+        "time_filter": [],
+        "time_filter_param": null,
+        "strict_date_order": null,
+        "pagination": null,
+        "limit": null,
+        "low_quality_reason": "the site search does not work — browse the categories matching the role families and read the offers one by one; publication dates not established",
+        "verified": "not verified by the plugin: from a user report (2026-11) that the search does not work",
+        "notes": "Whether a posting shows its publication date is to be checked on each scan."
+      }
     },
     {
       "key": "linkedin",
@@ -233,6 +304,18 @@
         "limit": "about 1000 results per query",
         "verified": "not verified on the site: from LinkedIn help (time filter: past 24 h / week / month) and third-party sources (URL parameters, the 1000 limit, sponsored postings mixed into date order)",
         "notes": "Signed in only; the browse-like-one-person rules apply. A filtered list longer than the limit: split the query (keywords, location) rather than stopping early."
+      },
+      "posting": {
+        "strategy": "linkedin",
+        "selector": [
+          "#job-details",
+          ".jobs-description__content",
+          ".jobs-description"
+        ],
+        "exclude": [],
+        "jsonld": false,
+        "verified": "not verified on a live page — from sample pages read in 11.2026 (signed-in page, PL interface: headings 'Informacje o ofercie pracy' and 'Wymagania dodane przez publikującego ofertę pracy'; the EN headings and the selector list — the older one of crek-dedupe-check — not verified)",
+        "notes": "strategy linkedin: the posting is found by its headings, not by classes — the top card (the block with the h1: title, company, location, work mode, rate when shown) and the card with 'About the job' / 'Informacje o ofercie pracy', which holds 'Requirements added by the job poster' too; sibling cards (people, the company, similar jobs, Premium) are left out. Click 'See more' by hand before the copy: the script never clicks and refuses a collapsed description. The selectors are the fallback when the headings are not found."
       }
     },
     {

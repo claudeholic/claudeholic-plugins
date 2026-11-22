@@ -1,5 +1,303 @@
 # Changelog
 
+## 1.13.0 — 2026-11-21
+
+### Upgrading to 1.13.0
+
+Claude Code runs nothing when a plugin is updated, so from 1.13.0 the config says which CREK
+version it was last brought up to (**`crek_version`**; none — a config from before 1.13.0) and the
+plugin ships **`assets/migrations.json`**: per version, every step of an upgrade — config fields
+changed or removed, new settings to decide (asked with the same questions as the bootstrap
+interview, `question.*` in `i18n.json`), the database (`crek-db init` for `posting_text`), the
+http-api server (the API token, the `ALTER`, the new `api.php`) and one-time proposals (rebuilding
+the skill inventory, copying older postings' texts). `crek-config-check` lists the steps between
+the config's version and the plugin's, each marked done / todo / check / n/a (`--json` for what to
+do); every skill then goes through them with the user and ends with `crek-config-check.mjs
+--mark-migrated`, which sets `crek_version`. Deferred steps do not block anything; the check
+reminds of them until the version is set. Before anything changes, `--backup` (and
+`--mark-migrated` itself) copies the config and a SQLite database file into
+`<config dir>/tmp/crek-backups/` (mode 0600) and prints the paths (`crek-cv-master export
+--write-master` keeps the PDF it replaces there too; a SQLite database is copied with `VACUUM
+INTO`, consistent while another session writes; only the newest 10 backups of a file are kept; config-check warns when git would pick up
+`tmp/crek-backups/`, `tmp/crek-postings/` or `crek-upload/`); a MySQL or http-api database
+is backed up as its step says. New configs get the current version from the interview. New
+module `assets/crek-migrations.mjs`.
+
+### The posting's own text in the pipeline — `posting_text`
+
+- **New column `jobs.posting_text`**: the posting as the employer wrote it, copied from the page
+  by a script — never retyped by the model — in the "CREK posting text" format
+  (`assets/crek-posting-format.mjs`): paragraphs and line breaks, `**bold**`, `*italic*`, `- ` /
+  `1. ` lists, `## headings`, table rows with ` | `, links as their text only, no HTML. At most
+  100 000 characters, with a mark where it was cut. `description` stays the summary and analysis.
+  The copy outlives the posting: comparisons, a recruiter's question and an interview a month
+  later go by it.
+- **New script `assets/crek-posting-text.mjs`**: `capture --tabs N[=id]` reads an open tab (read
+  only — no click, no navigation; on LinkedIn "See more" is clicked by hand first) and writes the
+  copy into the row or into an intermediate file under `<the config's directory>/tmp/crek-postings/`;
+  `capture --urls` copies a list of postings in one tab of its own, with pauses (never a LinkedIn
+  page — those are opened by hand); `store --ids` moves the files into the rows recorded;
+  `prune` clears what is left. The container comes from the board's `posting` entry in
+  `boards.json` (new; LinkedIn, justjoin, nofluffjobs, pracuj.pl, theprotocol), else from the
+  page's JSON-LD, else from a heuristic, recorded as `method: heuristic`. A closed page, a login
+  wall, a CAPTCHA or a text too short is refused, never stored. pracuj.pl: a space after every
+  element, so neighbouring words no longer glue together. The DOM walker is
+  `assets/crek-posting-walker.mjs`.
+- **When it is copied**: in a scan's deep read (the assessors and the login-board agent, before
+  they leave a posting's page; stored after `jobs:add`), in apply (before the form, and stored
+  before the status becomes `applied`) and in the report as a second chance for rows without a
+  copy. LinkedIn postings are always read in the browser, where the copy is made — the
+  `linkedin-mcp` tools are for searching, messages and profiles (the bootstrap interview says so
+  now, in Polish and English).
+- **One posting, one text.** The same text met again changes nothing. Under the same URL, an
+  almost identical text (≥ 95% shared) is the same posting after an edit — a hard hit with the same
+  company (`match.same_url_edited`), or with another intermediary when there is a sign of one
+  client (`match.same_url_same_client`: the same hiring company, or one side's company named in
+  the other's text). 80–95%, or no sign of one client: `!` for the user to decide
+  (`match.same_url_unsure`). A clearly different text under the same URL is a separate posting
+  with a row of its own — no longer a hard duplicate (`!` `match.same_url_other_text`). Without a
+  copy on one side the same URL stays `!!` as before; a shared reference number stays hard, and
+  the row's first copy stays.
+- **Comparisons read the copies** (`crek-match.mjs`, `crek-dedupe-check.mjs`), always in the plain
+  form, so formatting changes nothing: reference numbers in an earlier row's copy count (with a
+  barrier — a number in the copies of more than three rows with different titles is a footer, at
+  most a weak hit), and a new signal, the share of the text two postings have in common (5-word
+  shingles, boilerplate left out, containment ≥ 0.8), marks `!` "most likely the same posting" —
+  never a duplicate by itself, the user decides (`report.value.same_body`). New candidate fields
+  `text_file` and `id`; new `--json` fields `body_similarity`, `same_body`,
+  `same_url_other_text`, `same_text`, `unchanged`, `reuse_score`. `crek-dedupe-check.mjs` no
+  longer opens an earlier entry's page when its copy is there (a page that is gone no longer
+  blinds it) and warns when an earlier entry has no copy.
+- **`crek-db.mjs`**: `posting_text` is never in `jobs:list` / `jobs:get` output unless `--fields`
+  names it (a test keeps it that way — the skills read that output into the model's context);
+  `jobs:posting ID [--set FILE|-]` reads and writes the raw text; `--search … --in-posting`
+  searches the copies (in their plain form), plain `--search` does not; `info` reports the column;
+  text that looks like HTML is refused, whitespace normalised. **Migration**: `init` adds the
+  column to a database from an older crek (SQLite: `ALTER TABLE`; MySQL / MariaDB: `schema.sql`
+  checks `information_schema` and alters only when it is missing) and is safe to repeat; until
+  then every read works and a write of the column says to run `init`.
+- **`api.php`** stores the column (same limit, same HTML refusal, 409 when the database lacks it),
+  leaves it out of `GET jobs` unless `with=posting_text`, searches it with `in_posting=1`, and
+  says what it supports in `GET stats` (`features`). `crek-db.mjs` sends `posting_text` only to a
+  server that says so — an older `api.php` would drop it silently. The ALTER for a hosted install
+  is in `assets/crek-php/README.md`; the UI neither shows nor edits the column.
+
+- **What changes from day to day is not part of the copy**, and no comparison is exact: the
+  LinkedIn top card gives five fields only (title, company, location, work mode, rate — never
+  "posted N days ago", the number of applicants, Premium blocks); each board's `posting.drop_lines`
+  (new in `boards.json` and the schema; pracuj.pl: "ważna jeszcze N dni", vacancy counters) and a
+  generic list (relative publication times, applicant and view counters) drop such lines. Every
+  comparison of two texts — `crek-posting-text.mjs` (`store`, `capture N=id`), `crek-match.mjs`,
+  `crek-dedupe-check.mjs`, the reuse of a score — uses the same thresholds
+  (`crek-posting-format.mjs` `compareTexts`): 95% or more in common is the same posting (status
+  `same`, the first copy stays), 80–95% is for the user (`unsure`), below is another text
+  (`different`). Boilerplate shingles are counted across postings with different titles, so a
+  posting saved in several rows no longer turns into boilerplate itself.
+- **The copies are read in bulk by scripts only**: `jobs:list --ids … --fields id,has_posting_text`
+  says which rows have one without reading any; SQLite and `api.php` no longer read the column for
+  a list at all (only the table's other columns); an http-api sends the copies in pages of 200
+  (`limit` / `offset`, feature `paging`), so a comparison does not depend on the server's PHP
+  memory; a test keeps every skill from listing `posting_text`. The comparing agent reads only the
+  two texts of each pair (`tools: Read, Bash`), and only for pairs the scripts leave unsure; its
+  "yes" records the new address on the row (`ALSO: <url>` in `notes`, read by `crek-match.mjs`).
+- `jobs:posting --set` stores nothing from an empty input, and neither it nor `jobs:update`
+  replaces an existing copy without `--force`. `store` never takes an intermediate file older than
+  48 h; a scan ends with `prune --older-than 6h`. `capture --keep-closed` keeps the text of a page
+  that says the posting is closed (the backfill of rows applied to needs it).
+
+- **"The same text" is symmetric**: 95% or more in common in both directions (shared shingles /
+  the larger set) — a section added or cut, or a fragment against a full copy, is a change (read
+  and scored again; for a stored copy `unsure`, the user decides, `store --force` replaces it);
+  containment (one text inside the other) only marks "most likely the same" for the user. Texts
+  under a known URL are compared only for rows without a decision (`new`, `skipped`); on any other
+  row the same URL is a duplicate as before. An address the comparing agent tied to a row (`ALSO:`
+  anywhere in its notes) is a hard hit whoever posts it. A text only similar to an applied
+  posting's stays a row of the batch with a note (`keep`), no longer under the table.
+  A new text that holds the old one with more added (a new section) is a change read and scored
+  again at once (`same_url_extended`), and the row's copy is then replaced by it. Through an
+  `ALSO:` address the texts are not compared, only the rate. Boilerplate is counted per distinct text. `crek-match` reads the copies only when a candidate
+  has a text or reference numbers. The comparing agent has the Read tool only: the session writes
+  the row's copy to a file for it.
+- LinkedIn top card: pills drawn as buttons, Polish work modes ("Zdalnie"), a bare city; the copy
+  says which of the five fields it did not find. A board selector that caught a small piece no
+  longer ends in a refusal: JSON-LD and the heuristic are tried. `--in-posting` over http-api
+  searches the plain form (the copies in pages). `api.php` quotes column names and falls back to
+  `j.*` when it cannot read them. Two quoted tags in a posting are no longer "HTML".
+
+### Search by URL (fix)
+
+- `jobs:list --search` did not find a posting by its URL (a LinkedIn posting number) on the
+  http-api backend, although `database.md` said it searches both URLs: the server's `api.php` was
+  older than the plugin's and searched titles and companies only. `crek-db.mjs` now asks the
+  server (`GET stats` `features`) and, when it does not say `search_urls`, runs the search over
+  the full list itself — the same columns as on SQLite and MySQL. Tested against a stand-in for
+  the old server.
+
+### CVs: built anew, checked before they leave the disk
+
+- **Every CV is built anew for its posting** from the plugin's template and the master CV (with
+  `profile_inventory`, within `cv.rules`). The directories in `cv.dir` are the archive of what was
+  sent, never templates: apply no longer looks for "a variant that fits", never copies from
+  one, and never sends one of their PDFs again — to the same company either. **`cv.build_template`
+  is removed** (schema, skills); `crek-config-check` warns when it is still set.
+- **Bans have one home, `cv.rules`**: an item is prose, or `{"rule", "forbid": [phrases],
+  "since"}`. A `forbid` phrase is literal, case-insensitive, at word edges (`{"regex": …}` is
+  accepted as an advanced form). **New script `assets/crek-cv-check.mjs`** checks a CV's visible
+  text against them — before the PDF (`html-to-pdf.mjs --config … --job ID` refuses to print on a
+  hit), before the user sees the CV (with `--text` for the model's review against the rules in
+  words) and right before `upload_file` (`--upload`: the very PDF built and checked for this job,
+  not sent before, built from today's master CV and rules, a neutral file name and Title; exit 1
+  ban, 3 stale, 4 not that file). `--mark-sent` after the confirmation page. Text hidden with CSS
+  counts like visible text. A CV not meant for one posting is built and checked the same way with
+  `--job general` (in `cv.dir/General_<YYYYMMDD>`), never uploaded for a posting.
+- **Stamp `crek-build.json`** next to every PDF (`html-to-pdf.mjs` writes it): the checksums of the
+  master CV (and its source document), of the rules, the HTML and the PDF, the job, the check's
+  result, `sent_at`. Any change of the master CV invalidates a CV built and not sent: it is built
+  again. No audit of CVs sent earlier.
+- **`html-to-pdf.mjs` falls back to `browser.pdf_command`** (headless) when chrome-shared does not
+  answer — through the same gate and with the same stamp; a PDF printed by hand has no stamp.
+- **`cv.master_source`** (new): the `.doc` / `.docx` / `.odt` the candidate edits. **New script
+  `assets/crek-cv-master.mjs`**: `status` (is the source newer than the PDF?), `export`
+  (LibreOffice, `--write-master` to replace `cv.master`), `text` (for `crek:profile`).
+  `crek-config-check` warns when the source is newer.
+- **`cv.language`** (new): the CVs' language — a code (English when not set), `posting` or `ask` —
+  apart from the reports' language. **`cv.photo`** (new): the photo copied into each CV's directory.
+- **The CV and the skill inventory change together**, both ways, only on the user's word
+  (`crek:profile`): a changed CV shows what it does to the skill list before anything is written,
+  and a claim the CV dropped is offered as a ban in `cv.rules`; a change to the skill list starts
+  with the question whether the CV changes too.
+- `build_cv.py`: content only from the master CV, `BASE = "plugin-template"`, the photo from
+  `cv.photo`. The upload copy goes to `crek-upload/<cv_dir>/` in the workspace, not its root.
+
+### Scoring
+
+- **Core requirements weigh 2** (what the job is built around), in the numerator and the
+  denominator of the coverage; the score is still coverage.
+- **A requirement with options** ("Terraform, CloudFormation or ARM") is covered by any one of
+  them, without a minus.
+- **The posting's main language** missing from the inventory is a gap only when it is a mandatory
+  requirement.
+- **New `criteria.seniority`** `{enabled, target}`: on, a stated level outside the target costs a
+  point like a blocker; a title without a level costs nothing. Off unless enabled.
+- **A role family of `role_families.avoid`** costs a point in the score — **a change for every
+  user**: before 1.13 such a posting, once past the title triage, lost nothing.
+- **New `criteria.penalty_phrases`** `[{phrase, penalty}]`: phrases searched in the title and the
+  text at the very end, after the score, case-insensitive; the penalties add up, the score never
+  goes below 1, every hit named in Cons. Empty or not set: off.
+- **New `criteria.title_filter`** `{enabled, require_any, reject_any, include_avoid_families}`:
+  dropping by title in a scan's step 4, with an off switch (then every posting of the result
+  lists is read and an avoided family only costs its point). Not set: the behaviour before 1.13.
+- **New script `assets/crek-score.mjs`**: the arithmetic (weights, options, minuses, penalty
+  phrases) and `title-check`, the same in every agent. `scoring.md` has the new Step 6.
+- **A posting already scored is not scored again**: a hard hit on an undecided row with the same
+  text and the same rate keeps the row's score (`reuse_score` from `crek-match.mjs`), with no deep
+  read; likely hits go to **a new cheap agent role, `comparer`** (`agents/comparer.md`, model
+  `haiku` unless `agents.roles.comparer` says otherwise — `agents.model` does not change it), which
+  answers yes / no / unsure from the copies. Only "no" and "unsure" are deep-read.
+
+### Silence
+
+- **`pipeline.silence_means` is replaced** by `pipeline.silence_after_days` (21 by default) and
+  `pipeline.silence_status` (`rejected` — a silent rejection, counted in
+  `exclude_rejecting_companies` like any other; `closed`; `keep` — the default, only listed); dates
+  are read anywhere in `communication`, `meetings` and `notes` (also "DD.MM" without a year), a
+  date ahead keeps the row open, and `--apply` needs `--confirmed` (the session read each row's
+  log). Silence is no answer from the other side, counted from the later of their last word and
+  our application or a material we sent: CREK writes `communication` lines as `DD.MM.YYYY: → …`
+  (our application, a task or documents they asked for, answers), `DD.MM.YYYY: ↻ …` (a reminder —
+  it never restarts the count) and `DD.MM.YYYY: ← …` (theirs); a contact before the application
+  never shortens it, and a date ahead (a meeting, "we will come back after 01.12.2026") holds it
+  until that day. Every date the plugin writes has its year; a date without one is never guessed — the row
+  is listed with a warning, never closed — and `crek-silence.mjs --fix-dates` (a one-time upgrade
+  step) proposes years from the row, sure or not, writing them only with `--apply … --confirmed`
+  after a backup; it touches dates without a year only (inside lines too), never one with its year,
+  and `--year` sets the uncertain ones only.
+  **New script `assets/crek-silence.mjs`** lists the applied / interview rows quiet for that long
+  (no meeting ahead) and, on `--apply`, sets the status with a dated note (`note.silent_rejection`,
+  PL `ciche odrzucenie — brak odpowiedzi od 25.10 (3 tyg.)`, `note.silent_closed`). Run at reviews
+  and reports; what was closed is listed under the table (`report.section.silent`).
+  `crek-config-check` warns about `silence_means` and says what to write instead.
+
+### Scans, agents, forms
+
+- `crek-scan-summary.mjs` reads the agents' counts as they came — one JSON line per agent, a line
+  of report text around the JSON — finds a board by its key or its name in another spelling,
+  skips a broken line or entry with a warning instead of failing, and reads many ids with one list
+  instead of a request per row (minutes on an http-api with ~400 ids).
+- The agents (`assessor`, `collector`, `login-board`): never click "Apply" or send anything;
+  never send a request to a service on this machine; report every posting with its own URL (a
+  LinkedIn posting's `/jobs/view/<id>/`, not a card of the result list); copy each posting's text
+  before leaving its page. `ats-playbook.md`: never `Target.disposeBrowserContext` or
+  `Browser.close`.
+- inhire.io: its search does not work — go in through the categories and the offers one by one
+  (`boards.json`).
+- Open questions on a form are shown to the user together with the posting's text and the whole
+  form (every field and what is filled in), not one answer out of context. `conduct.md`: a reply in
+  an ongoing LinkedIn or chat conversation has no greeting and no signature.
+- The bootstrap interview asks about the fields it did not ask about (GitHub, website, languages,
+  availability, context, the rate's spread, the public CV link, `cv.master_source`, `cv.language`,
+  `cv.photo`, `cv.rules` with phrases, the title filter, the target level, the penalty phrases,
+  the pipeline's habits).
+- `crek-config-check`: the new fields checked; a field `cv` does not have is a warning.
+- New tests: `db-posting`, `posting-format`, `posting-walker` (the walker on invented HTML pages,
+  run on a small DOM of the test's own, no browser), `posting-text`, `cv-check`, `cv-master`,
+  `score`, `silence`; `match`, `dedupe-check`, `scan-summary`, `config-check`, `db-http`,
+  `db-mysql`, `boards`, `agents` and `api-php` extended.
+
+### The windows of CREK
+
+- **CREK keeps to windows of its own.** Three kinds, each with one job: the **presentation
+  window** of a batch (the postings the user looks at — no agent opens, closes or navigates
+  anything there any more), **one work window** in the shared logged-in profile (every
+  application form with or without a login, the boards behind the user's login during a scan, CV
+  previews, the scripts' own tabs; agents working in parallel add tabs there instead of opening
+  windows of their own) and **one window per scan** in an isolated context of its own (the boards
+  without a login). Before, a form, a login-board tab or a CV preview landed in the window the
+  user had used last — often the batch, which then failed its check and opened again — and every
+  agent following chrome-shared's window-per-session rule opened a window of its own.
+- **The work window and a scan's window open behind the user's window, without the focus**, and
+  their tabs open in the background. Measured on a test Chrome 152 (X11), with the user's
+  activity filtered out: `Target.createTarget` with `newWindow: true, focus: false` and tabs put
+  into the window by the extension never took the focus (18 of 18 samples); the first `new_page`
+  of a new `isolatedContext` — how a scan's window opened before — did in some runs.
+- **New script `assets/crek-window.mjs`**: `work [--url U] [--file F]` (the work window, found by
+  its anchor tab `assets/crek-work-anchor.html` or opened; each URL or local file a background tab
+  in it), `scan --name <crek-scan-…> [--url U]` (the scan's context, its anchor
+  `crek-anchor.html?scan=<name>`, tabs in it), `close-scan` (every tab of the scan's context, the
+  anchor last), `close-work` (only when nothing but the anchor is left), `status`. A tab goes into
+  a chosen window through chrome-shared's tab-numbering extension: the extension's own page
+  (its manifest, in a hidden target — no window, no tab) calls `chrome.tabs.create({windowId,
+  active: false})`; the CDP itself has no window parameter. Without the extension it falls back to
+  a background tab and, when that lands elsewhere, to bringing the work window forward (with a
+  warning). A lock between sessions keeps two of them from opening two work windows. It talks only
+  to chrome-shared's ports (`CS_CHROME_PORT`, 9226, 9227), never 9222. Browser contexts are never
+  disposed — `Target.disposeBrowserContext` together with closing the context's window brought a
+  Chrome down; a scan's context is left empty and goes with the next browser restart. A test
+  checks that no CREK script sends it.
+- `crek-batch-tabs.mjs`: rows after the first and `--append-to` go straight into the batch window
+  through the same extension, whatever window the user clicks into meanwhile — no retry, no
+  `Target.activateTarget`; the old check-and-retry stays as the fallback.
+- `html-to-pdf.mjs`, `crek-closed-check.mjs --urls` and `crek-dedupe-check.mjs --open-earlier` open
+  their tab in the background in the work window (`openWorkTab`), no longer in front of the window
+  the user used last (`/json/new`, removed from `crek-cdp.mjs`).
+- Skills: `job-scan` *One browser window per scan* rewritten — the scan's window through the
+  script, board tabs through the script and reached by `[N]` / URL and `pageId`, never `new_page`;
+  the login-board agent in the work window; `close-scan` at the end; the old `new_page` way only as
+  a fallback; the texts pasted into the agents' prompts follow. `apply`: new **Window** paragraph
+  (the work window, never an `isolatedContext` — chrome-shared's window-per-session rule does not
+  apply to CREK's forms) with a text to paste into each agent applying in parallel; the CV shown to
+  the user in the work window; a form left for the user stays there with its `[N]`. `report` and
+  `reporting.md`: the batch window is the presentation window; `close-work` when the review is over.
+  `ats-playbook.md`, `browsers` (`crek-window.mjs status` in the check; what
+  `--restore-last-session` in a start command does) and the agent definitions follow.
+- `crek-config-check.mjs` warns when the chrome-shared entry's `notes` still send forms into an
+  `isolatedContext`. The schema's `browser` description lists the windows. README (EN / PL):
+  *CREK's windows*.
+- Tabs of an isolated context do get their `[N]` in chrome-shared (its extension is loaded with
+  `enableInIncognito`), contrary to what the 1.12.1 entry assumed.
+- New tests `window.test.mjs`; `batch-tabs.test.mjs` (the extension route and its fallback) and
+  `browsers.test.mjs` (the stale note) extended.
+
 ## 1.12.3 — 2026-11-10
 
 - **CREK's agents run on the model set in the config, not on the main session's.** The plugin now

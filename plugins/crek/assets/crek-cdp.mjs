@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * crek-cdp — the minimal Chrome DevTools Protocol client shared by crek-closed-check,
- * crek-dedupe-check, crek-browsers and html-to-pdf. Talks to the browser chrome-shared keeps running
+ * crek-cdp — the minimal Chrome DevTools Protocol client shared by crek-window, crek-batch-tabs,
+ * crek-closed-check, crek-dedupe-check, crek-browsers and html-to-pdf. Talks to the browser chrome-shared keeps running
  * (debugging port 9226 since chrome-shared 1.3.2; 9227 is its proxy, 9222 the classic default),
  * or to any other Chromium-based browser started with --remote-debugging-port (crek-browsers).
  *
@@ -68,13 +68,9 @@ export async function listPages(port) {
   return (await r.json()).filter((x) => x.type === 'page');
 }
 
-/** A fresh tab (about:blank unless a URL is given). Chrome requires PUT on /json/new. */
-export async function openTab(port, url = 'about:blank') {
-  const r = await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`,
-    { method: 'PUT', signal: AbortSignal.timeout(5000) });
-  if (!r.ok) throw new Error(`could not open a tab (HTTP ${r.status})`);
-  return r.json();
-}
+// A tab of a script's own is opened with openWorkTab from crek-window.mjs: in the background, in
+// CREK's work window. (/json/new, used before 1.13, opened it in the front of the window the user
+// used last — often the batch the user was looking at.)
 
 export async function closeTab(port, id) {
   await fetch(`http://127.0.0.1:${port}/json/close/${id}`, { signal: AbortSignal.timeout(5000) }).catch(() => {});

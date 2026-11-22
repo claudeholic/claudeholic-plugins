@@ -26,6 +26,14 @@
  * assets/i18n.json, jobs:append is one atomic UPDATE. Types are checked here, the same for every
  * backend: whole numbers in JOB_INTEGER, YYYY-MM-DD dates in JOB_DATE (SQLite would store anything).
  *
+ * posting_text (crek 1.13) holds the posting's own text in the CREK posting text format
+ * (crek-posting-format.mjs): written by crek-posting-text.mjs, normalised and limited here, HTML
+ * refused. It is never part of a row unless asked for — listJobs({postingText: true}),
+ * getJob(id, {postingText: true}), --fields …,posting_text, jobs:posting ID — because the skills
+ * read jobs:list output into the model's context. A database from before 1.13 has no such column:
+ * reads work without it, a write of posting_text fails with the instruction to run `init`, which
+ * adds it (safe to repeat). An http-api server says what it supports in GET stats `features`.
+ *
  * Also a module: crek-match.mjs and crek-dedupe-check.mjs read the pipeline through openDb().
  */
 import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
@@ -34,21 +42,27 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { loadI18n } from './crek-i18n.mjs';
+import { postingTextValue, PostingTextError, toPlain } from './crek-posting-format.mjs';
 
 export const JOB_FIELDS = ['title', 'agency', 'hiring_company', 'source', 'source_url', 'apply_url', 'location',
   'work_mode', 'salary_min_hour', 'salary_max_hour', 'salary_min_month', 'salary_max_month',
   'salary_currency', 'seniority', 'technologies', 'description', 'match_score', 'cv_dir', 'status',
   'applied_date', 'response_date', 'my_rate_min', 'my_rate_max', 'my_rate_unit',
-  'my_rate_currency', 'duplicate_of_id', 'notes', 'communication', 'meetings'];
-const JOB_READ_ONLY = ['id', 'found_at', 'updated_at', 'contact_names'];
+  'my_rate_currency', 'duplicate_of_id', 'notes', 'communication', 'meetings', 'posting_text'];
+/** The big column: never in a row unless asked for (see the header). */
+export const POSTING_FIELD = 'posting_text';
+/** Rows per request when an http-api sends the copies (they can be ~8 KB each). */
+const HTTP_PAGE = 200;
+const JOB_READ_ONLY = ['id', 'found_at', 'updated_at', 'contact_names', 'has_posting_text'];
 const JOB_DATE = new Set(['applied_date', 'response_date']);
 const JOB_INTEGER = new Set(['salary_min_hour', 'salary_max_hour', 'salary_min_month', 'salary_max_month',
   'match_score', 'my_rate_min', 'my_rate_max', 'duplicate_of_id']);
 export const CONTACT_FIELDS = ['name', 'company_name', 'role', 'phone', 'email', 'linkedin_url', 'notes'];
-const SEARCH_COLS = ['title', 'hiring_company', 'agency', 'technologies', 'description', 'notes', 'source_url', 'apply_url'];
+export const SEARCH_COLS = ['title', 'hiring_company', 'agency', 'technologies', 'description', 'notes', 'source_url', 'apply_url'];
+const MIGRATE_HINT = 'the database has no posting_text column (a database from before crek 1.13) — add it: node crek-db.mjs --config crek.config.json init';
 export const APPEND_FIELDS = ['notes', 'communication', 'meetings', 'description'];
 /** Columns a job row comes back with (jobs:list --fields picks from these). */
-export const JOB_COLUMNS = ['id', ...JOB_FIELDS, 'found_at', 'updated_at', 'contact_ids', 'contact_names'];
+export const JOB_COLUMNS = ['id', ...JOB_FIELDS, 'found_at', 'updated_at', 'contact_ids', 'contact_names', 'has_posting_text'];
 export const BACKENDS = ['sqlite', 'mysql', 'http-api'];
 
 /** The status vocabulary: the ui.status.* keys of assets/i18n.json — one list for the plugin,
@@ -138,6 +152,37 @@ function isIsoDate(v) {
   return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
 }
 
+/** posting_text through the shared format rules: normalised, limited, never HTML. */
+function checkPostingText(data) {
+  if (!(POSTING_FIELD in data)) return data;
+  try {
+    return { ...data, [POSTING_FIELD]: postingTextValue(data[POSTING_FIELD]).text };
+  } catch (err) {
+    if (err instanceof PostingTextError) throw new DbError(err.message);
+    throw err;
+  }
+}
+
+/** Drop posting_text from rows unless it was asked for. */
+function withoutPosting(rows, keep) {
+  if (keep) return rows;
+  for (const r of rows) if (r && POSTING_FIELD in r) delete r[POSTING_FIELD];
+  return rows;
+}
+
+/** Local --search over rows (http-api servers that cannot search every column themselves). */
+export function searchRows(rows, search, { inPosting = false } = {}) {
+  const needle = String(search ?? '').toLowerCase();
+  if (!needle) return rows;
+  const cols = inPosting ? [...SEARCH_COLS, POSTING_FIELD] : SEARCH_COLS;
+  return rows.filter((r) => cols.some((c) => {
+    const v = r?.[c];
+    if (v === undefined || v === null) return false;
+    const text = c === POSTING_FIELD ? `${v}\n${toPlain(v)}` : (typeof v === 'string' ? v : JSON.stringify(v));
+    return text.toLowerCase().includes(needle);
+  }));
+}
+
 function jobValue(field, value) {
   if (value === undefined || value === null) return null;
   if (field === 'technologies' && typeof value !== 'string') return JSON.stringify(value);
@@ -150,7 +195,7 @@ function jobValue(field, value) {
 function insertColumns(input) {
   checkFields(input, [...JOB_FIELDS, 'contact_ids'], JOB_READ_ONLY);
   if (input.status !== null && input.status !== '') checkStatus(input);
-  const data = checkTypes(input);
+  const data = checkPostingText(checkTypes(input));
   const cols = [];
   const vals = [];
   for (const f of JOB_FIELDS) {
@@ -166,7 +211,7 @@ function insertColumns(input) {
 function updateColumns(input) {
   checkFields(input, [...JOB_FIELDS, 'contact_ids'], JOB_READ_ONLY);
   checkStatus(input);
-  const data = checkTypes(input);
+  const data = checkPostingText(checkTypes(input));
   const cols = [];
   const vals = [];
   for (const f of JOB_FIELDS) {
@@ -251,33 +296,73 @@ async function sqliteBackend(file, { create }) {
     const st = db.prepare('INSERT OR IGNORE INTO job_contacts (job_id, contact_id) VALUES (?, ?)');
     for (const c of ids) st.run(jobId, c);
   };
-  const JOBS_SELECT = `SELECT j.*, GROUP_CONCAT(c.id) AS contact_ids, GROUP_CONCAT(c.name, '||') AS contact_names
+  const hasPosting = () => {
+    try { return db.prepare('PRAGMA table_info(jobs)').all().some((c) => c.name === POSTING_FIELD); } catch { return false; }
+  };
+  let posting = null; // column present? checked once per process, again after init
+  const postingColumn = () => (posting ??= hasPosting());
+  // The table's own columns, posting_text left out unless asked for: a list never reads the big
+  // column (a user's extra columns stay in the rows, as with SELECT j.*).
+  let tableCols = null;
+  const columns = () => (tableCols ??= (() => {
+    try { return db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name).filter((n) => n !== POSTING_FIELD); } catch { return ['id']; }
+  })());
+  const select = ({ withPosting = false, flag = false } = {}) => {
+    const cols = columns().map((c) => `j."${c.replace(/"/g, '""')}"`);
+    if (withPosting && postingColumn()) cols.push(`j.${POSTING_FIELD}`);
+    if (flag) cols.push(postingColumn() ? `(j.${POSTING_FIELD} IS NOT NULL AND j.${POSTING_FIELD} <> '') AS has_posting_text` : '0 AS has_posting_text');
+    return `SELECT ${cols.join(', ')}, GROUP_CONCAT(c.id) AS contact_ids, GROUP_CONCAT(c.name, '||') AS contact_names
     FROM jobs j LEFT JOIN job_contacts jc ON j.id = jc.job_id LEFT JOIN contacts c ON jc.contact_id = c.id`;
+  };
+  const flagRows = (rows, flag) => { if (flag) for (const r of rows) r.has_posting_text = Boolean(r.has_posting_text); return rows; };
+  const needColumn = (cols) => { if (cols.includes(POSTING_FIELD) && !postingColumn()) throw new DbError(MIGRATE_HINT); };
 
   return {
     kind: 'sqlite',
     where: file,
     async init() {
       db.exec(readFileSync(join(SCHEMA_DIR, 'schema.sqlite.sql'), 'utf8'));
+      // SQLite has no ADD COLUMN IF NOT EXISTS: a database from before 1.13 gets the column here.
+      const migrated = [];
+      if (!hasPosting()) { db.exec(`ALTER TABLE jobs ADD COLUMN ${POSTING_FIELD} TEXT`); migrated.push(POSTING_FIELD); }
+      posting = true;
+      tableCols = null;
       // The file holds the whole job hunt, contacts' phone numbers included: owner only.
       try { chmodSync(file, 0o600); } catch { /* a filesystem without modes; crek-config-check warns */ }
-      return { ok: true, file };
+      return { ok: true, file, migrated };
     },
-    async listJobs({ status, search } = {}) {
+    async listJobs({ status, search, inPosting = false, postingText = false, flag = false } = {}) {
       const where = [];
       const params = [];
       if (status && status !== 'all') { where.push('j.status = ?'); params.push(status); }
       if (search) {
-        where.push(`(${SEARCH_COLS.map((c) => `j.${c} LIKE ?`).join(' OR ')})`);
-        params.push(...SEARCH_COLS.map(() => `%${search}%`));
+        const cols = inPosting && postingColumn() ? [...SEARCH_COLS, POSTING_FIELD] : SEARCH_COLS;
+        where.push(`(${cols.map((c) => `j.${c} LIKE ?`).join(' OR ')})`);
+        params.push(...cols.map(() => `%${search}%`));
       }
-      return all(`${JOBS_SELECT}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} GROUP BY j.id ORDER BY j.found_at DESC`, ...params);
+      const base = select({ withPosting: postingText, flag });
+      const rows = all(`${base}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} GROUP BY j.id ORDER BY j.found_at DESC`, ...params);
+      // LIKE sees the formatting marks; a phrase crossed by "**" is found in the plain form.
+      const extra = search && inPosting && postingColumn()
+        ? searchRows(all(`${select({ withPosting: true, flag })} WHERE j.${POSTING_FIELD} IS NOT NULL${status && status !== 'all' ? ' AND j.status = ?' : ''} GROUP BY j.id`,
+          ...(status && status !== 'all' ? [status] : [])), search, { inPosting: true })
+        : [];
+      const seen = new Set(rows.map((r) => r.id));
+      for (const r of extra) if (!seen.has(r.id)) rows.push(r);
+      if (extra.length) rows.sort((a, b) => String(b.found_at ?? '').localeCompare(String(a.found_at ?? '')));
+      return flagRows(withoutPosting(rows, postingText), flag);
     },
-    async getJob(id) {
-      return get(`${JOBS_SELECT} WHERE j.id = ? GROUP BY j.id`, positiveId(id));
+    async getJob(id, { postingText = false, flag = false } = {}) {
+      const row = get(`${select({ withPosting: postingText, flag })} WHERE j.id = ? GROUP BY j.id`, positiveId(id));
+      return row ? flagRows(withoutPosting([row], postingText), flag)[0] : null;
+    },
+    async postingInfo() {
+      if (!postingColumn()) return { column: false, rows_with_text: 0 };
+      return { column: true, rows_with_text: get(`SELECT COUNT(*) AS n FROM jobs WHERE ${POSTING_FIELD} IS NOT NULL AND ${POSTING_FIELD} <> ''`).n };
     },
     async insertJob(data) {
       const { cols, vals, contactIds } = insertColumns(data);
+      needColumn(cols);
       return tx(() => {
         const r = run(`INSERT INTO jobs (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...vals);
         const id = Number(r.lastInsertRowid);
@@ -288,6 +373,7 @@ async function sqliteBackend(file, { create }) {
     async updateJob(id, data) {
       const jobId = positiveId(id);
       const { cols, vals, contactIds } = updateColumns(data);
+      needColumn(cols);
       return tx(() => {
         if (!get('SELECT id FROM jobs WHERE id = ?', jobId)) return false;
         if (cols.length) run(`UPDATE jobs SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, ...vals, jobId);
@@ -437,35 +523,57 @@ function mysqlBackend(db) {
 
   const DT = (c) => `DATE_FORMAT(${c}, '%Y-%m-%d %H:%i:%s')`;
   const D = (c) => `DATE_FORMAT(${c}, '%Y-%m-%d')`;
-  const jobJson = ['id', ...JOB_FIELDS, 'found_at', 'updated_at'].map((f) => {
+  // Columns are named in JSON_OBJECT: posting_text only when asked for (and present — a database
+  // not migrated yet would fail every read with "Unknown column").
+  const jobJson = (withPosting) => ['id', ...JOB_FIELDS.filter((f) => withPosting || f !== POSTING_FIELD), 'found_at', 'updated_at'].map((f) => {
     let expr = `j.${f}`;
     if (f === 'technologies') expr = `CAST(j.${f} AS CHAR)`;
     else if (JOB_DATE.has(f)) expr = D(`j.${f}`);
     else if (f === 'found_at' || f === 'updated_at') expr = DT(`j.${f}`);
     return `'${f}', ${expr}`;
   }).join(', ');
-  const JOBS_SELECT = `SELECT JSON_OBJECT(${jobJson}, 'contact_ids', GROUP_CONCAT(c.id), 'contact_names', GROUP_CONCAT(c.name SEPARATOR '||'))
+  const jobsSelect = (withPosting, flag = false) => `SELECT JSON_OBJECT(${jobJson(withPosting)}${flag ? `, 'has_posting_text', ${postingColumn() ? `(j.${POSTING_FIELD} IS NOT NULL AND j.${POSTING_FIELD} <> '') IS TRUE` : 'FALSE'}` : ''}, 'contact_ids', GROUP_CONCAT(c.id), 'contact_names', GROUP_CONCAT(c.name SEPARATOR '||'))
     FROM jobs j LEFT JOIN job_contacts jc ON j.id = jc.job_id LEFT JOIN contacts c ON jc.contact_id = c.id`;
+  let posting = null; // column present? asked once per process, when first needed
+  const POSTING_SQL = `SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jobs' AND COLUMN_NAME = '${POSTING_FIELD}';`;
+  const postingColumn = () => (posting ??= Number(scalar(POSTING_SQL)) > 0);
+  const needColumn = (cols) => { if (cols.includes(POSTING_FIELD) && !postingColumn()) throw new DbError(MIGRATE_HINT); };
   const linkSql = (jobExpr, ids) => ids.map((c) => `INSERT IGNORE INTO job_contacts (job_id, contact_id) VALUES (${jobExpr}, ${sqlLiteral(c)});`).join('\n');
 
   return {
     kind: 'mysql',
     where: `${conn.user ? `${conn.user}@` : ''}${conn.socket ?? conn.host}${conn.port ? `:${conn.port}` : ''}/${conn.database}`,
     async init() {
+      const before = postingColumn();
+      // schema.sql adds the column to an older table itself (information_schema + PREPARE).
       exec(readFileSync(join(SCHEMA_DIR, 'schema.sql'), 'utf8'));
-      return { ok: true };
+      posting = null;
+      const after = postingColumn();
+      return { ok: true, migrated: !before && after ? [POSTING_FIELD] : [] };
     },
-    async listJobs({ status, search } = {}) {
+    async listJobs({ status, search, inPosting = false, postingText = false, flag = false } = {}) {
+      const withPosting = (postingText || (search && inPosting)) && postingColumn();
       const where = [];
       if (status && status !== 'all') where.push(`j.status = ${sqlLiteral(status)}`);
-      if (search) where.push(`(${SEARCH_COLS.map((c) => `j.${c} LIKE ${sqlLiteral(`%${search}%`)}`).join(' OR ')})`);
-      return jsonRows(`${JOBS_SELECT}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} GROUP BY j.id ORDER BY j.found_at DESC;`);
+      if (search && !(inPosting && withPosting)) where.push(`(${SEARCH_COLS.map((c) => `j.${c} LIKE ${sqlLiteral(`%${search}%`)}`).join(' OR ')})`);
+      let rows = jsonRows(`${jobsSelect(withPosting, flag)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} GROUP BY j.id ORDER BY j.found_at DESC;`);
+      // --in-posting: LIKE would see the formatting marks; the plain form is searched here instead.
+      if (search && inPosting && withPosting) rows = searchRows(rows, search, { inPosting: true });
+      if (flag) for (const r of rows) r.has_posting_text = Boolean(Number(r.has_posting_text));
+      return withoutPosting(rows, postingText);
     },
-    async getJob(id) {
-      return jsonRows(`${JOBS_SELECT} WHERE j.id = ${positiveId(id)} GROUP BY j.id;`)[0] ?? null;
+    async getJob(id, { postingText = false, flag = false } = {}) {
+      const row = jsonRows(`${jobsSelect(postingText && postingColumn(), flag)} WHERE j.id = ${positiveId(id)} GROUP BY j.id;`)[0] ?? null;
+      if (row && flag) row.has_posting_text = Boolean(Number(row.has_posting_text));
+      return row;
+    },
+    async postingInfo() {
+      if (!postingColumn()) return { column: false, rows_with_text: 0 };
+      return { column: true, rows_with_text: Number(scalar(`SELECT COUNT(*) FROM jobs WHERE ${POSTING_FIELD} IS NOT NULL AND ${POSTING_FIELD} <> '';`)) };
     },
     async insertJob(data) {
       const { cols, vals, contactIds } = insertColumns(data);
+      needColumn(cols);
       return Number(scalar(`START TRANSACTION;
 INSERT INTO jobs (${cols.join(', ')}) VALUES (${vals.map(sqlLiteral).join(', ')});
 SET @crek_id = LAST_INSERT_ID();
@@ -476,6 +584,7 @@ SELECT @crek_id;`));
     async updateJob(id, data) {
       const jobId = positiveId(id);
       const { cols, vals, contactIds } = updateColumns(data);
+      needColumn(cols);
       const found = Number(scalar(`SELECT COUNT(*) FROM jobs WHERE id = ${jobId};`));
       if (!found) return false;
       const parts = ['START TRANSACTION;'];
@@ -575,25 +684,95 @@ function httpBackend(base, auth, token) {
     return r.json;
   }
   const rows = (body) => (Array.isArray(body) ? body : (body?.data ?? body?.jobs ?? []));
+  // What the server can do, from GET stats `features` (api.php >= crek 1.13): "search_urls" —
+  // its search covers every column of SEARCH_COLS; "posting_text" — it stores the column and
+  // returns it with with=posting_text; "search_posting" — in_posting=1. An older server says
+  // nothing: its search may cover titles and companies only (api.php before crek 1.11 did), so
+  // the search runs here, over the full list, and posting_text is never sent to it (it would
+  // drop the field silently).
+  let features = null;
+  let serverStats = null;
+  const serverFeatures = async () => {
+    if (features) return features;
+    serverStats = await must('GET', 'stats');
+    features = new Set(Array.isArray(serverStats?.features) ? serverStats.features.map(String) : []);
+    return features;
+  };
+  const needPosting = async (cols) => {
+    if (!cols.includes(POSTING_FIELD) || (await serverFeatures()).has(POSTING_FIELD)) return;
+    if (features.has('search_urls') && serverStats?.posting_text?.column === false) {
+      throw new DbError('the server\'s database has no posting_text column — run the ALTER from assets/crek-php/README.md on it');
+    }
+    throw new DbError('the server\'s api.php is older than crek 1.13 and would drop posting_text silently — deploy assets/crek-php/api.php and add the column (ALTER in assets/crek-php/README.md)');
+  };
 
   const self = {
     kind: 'http-api',
     where: shown,
-    async init() { throw new DbError('http-api: the tables live on the server — create them there from schema.sql (MySQL) or schema.sqlite.sql'); },
-    async listJobs({ status, search } = {}) {
-      return rows(await must('GET', 'jobs', { params: { status: status && status !== 'all' ? status : undefined, search } }));
+    async init() { throw new DbError('http-api: the tables live on the server — create them there from schema.sql (MySQL) or schema.sqlite.sql (an older table: the ALTER in assets/crek-php/README.md)'); },
+    async listJobs({ status, search, inPosting = false, postingText = false, flag = false } = {}) {
+      const st = status && status !== 'all' ? status : undefined;
+      const f = await serverFeatures();
+      const posting = f.has(POSTING_FIELD);
+      // The copies travel in pages (api.php >= 1.13, feature "paging"): a whole archive of texts in
+      // one answer would depend on the server's PHP memory limit.
+      const fetchAll = async (params) => {
+        if (!(params.with && f.has('paging'))) return rows(await must('GET', 'jobs', { params }));
+        const out = [];
+        for (let offset = 0; ; offset += HTTP_PAGE) {
+          const page = rows(await must('GET', 'jobs', { params: { ...params, limit: HTTP_PAGE, offset } }));
+          out.push(...page);
+          if (page.length < HTTP_PAGE) break;
+        }
+        return out;
+      };
+      const base = { status: st, flags: flag && f.has('flags') ? '1' : undefined };
+      let list;
+      // --in-posting: the server's LIKE sees the formatting marks ("**Kafka** 7"), so the copies come
+      // in pages and the plain form is searched here, as on sqlite and mysql.
+      if (search && inPosting && posting) {
+        list = searchRows(await fetchAll({ ...base, with: POSTING_FIELD }), search, { inPosting: true });
+      } else if (search && f.has('search_urls') && !inPosting) {
+        list = await fetchAll({ ...base, search, in_posting: inPosting ? '1' : undefined, with: postingText && posting ? POSTING_FIELD : undefined });
+      } else if (search) {
+        // An older server: search here, over the full list, the same columns as sqlite and mysql.
+        list = searchRows(await fetchAll({ ...base, with: (postingText || inPosting) && posting ? POSTING_FIELD : undefined }), search, { inPosting });
+      } else {
+        list = await fetchAll({ ...base, with: postingText && posting ? POSTING_FIELD : undefined });
+      }
+      if (flag) {
+        for (const r of list) {
+          r.has_posting_text = 'has_posting_text' in r ? Boolean(Number(r.has_posting_text))
+            : POSTING_FIELD in r ? Boolean(r[POSTING_FIELD]) : null; // null: the server cannot say
+        }
+      }
+      return withoutPosting(list, postingText);
     },
-    async getJob(id) {
+    async getJob(id, { postingText = false, flag = false } = {}) {
       const jid = positiveId(id);
       const r = await call('GET', `jobs/${jid}`);
-      if (r.ok && r.json && !Array.isArray(r.json)) return r.json;
+      if (r.ok && r.json && !Array.isArray(r.json)) {
+        if (flag) r.json.has_posting_text = POSTING_FIELD in r.json ? Boolean(r.json[POSTING_FIELD]) : null;
+        return withoutPosting([r.json], postingText)[0];
+      }
       if (r.status === 404 && r.json?.error === 'no such job') return null;
       if (r.status !== 404) throw failure(r, 'GET', `jobs/${jid}`);
       // api.php before crek 1.9 has no single-job route: find the row in the full list.
-      return (await self.listJobs()).find((j) => Number(j.id) === jid) ?? null;
+      return (await self.listJobs({ postingText, flag })).find((j) => Number(j.id) === jid) ?? null;
+    },
+    async postingInfo() {
+      const st = await must('GET', 'stats');
+      const f = new Set(Array.isArray(st?.features) ? st.features.map(String) : []);
+      if (!f.has(POSTING_FIELD)) {
+        return f.has('search_urls')
+          ? { column: false, rows_with_text: 0, server: "api.php from crek 1.13, but the server's database has no posting_text column — run the ALTER from assets/crek-php/README.md" }
+          : { column: false, rows_with_text: 0, server: 'api.php older than crek 1.13' };
+      }
+      return { column: st?.posting_text?.column !== false, rows_with_text: Number(st?.posting_text?.rows_with_text ?? 0) };
     },
     async insertJob(data) {
       const { cols, vals, contactIds } = insertColumns(data);
+      await needPosting(cols);
       const body = Object.fromEntries(cols.map((c, i) => [c, vals[i]]));
       if (contactIds.length) body.contact_ids = contactIds;
       return Number((await must('POST', 'jobs', { body })).id);
@@ -601,6 +780,7 @@ function httpBackend(base, auth, token) {
     async updateJob(id, data) {
       const jid = positiveId(id);
       const { cols, vals, contactIds } = updateColumns(data);
+      await needPosting(cols);
       const body = Object.fromEntries(cols.map((c, i) => [c, vals[i]]));
       if (contactIds) {
         body.contact_ids = contactIds;
@@ -680,10 +860,23 @@ function usage(msg) {
   if (msg) console.error(`error: ${msg}`);
   console.error(`usage: node crek-db.mjs [--config crek.config.json] <command> [args]
 
-  info                               backend, location and row counts (a connectivity check)
-  init                               create the tables (sqlite: also the file); safe to repeat
-  jobs:list [--status S] [--search TEXT] [--since YYYY-MM-DD] [--fields a,b] [--limit N]
-  jobs:get ID
+  info                               backend, location, row counts and the posting_text column
+                                     (a connectivity check)
+  init                               create the tables (sqlite: also the file) and add columns a
+                                     database from an older crek lacks (posting_text); safe to repeat
+  jobs:list [--status S] [--search TEXT [--in-posting]] [--since YYYY-MM-DD] [--fields a,b] [--limit N]
+                                     --search looks in title, companies, technologies, description,
+                                     notes, source_url and apply_url; --in-posting adds posting_text.
+                                     posting_text is never in the output unless --fields names it
+  jobs:get ID [--fields a,b]         one row; posting_text only when --fields names it
+  jobs:posting ID [--set FILE|-] [--force]
+                                     print the row's posting_text as raw text (not JSON) — one row,
+                                     when its words are needed; with --set, store raw text from
+                                     FILE or stdin (normally written by crek-posting-text.mjs, never
+                                     retyped). An empty input stores nothing; a row that already has
+                                     a copy needs --force (also for jobs:update with posting_text)
+  --ids N,N,...   jobs:list: only these rows (e.g. a batch's: --ids … --fields id,has_posting_text —
+                  has_posting_text says whether a row has a copy without reading it)
   jobs:add [JSON|-]                  new row; prints {"id": N}. Empty strings are skipped
   jobs:update ID [JSON|-]            changes only the given fields; "" sets NULL (not for status,
                                      which always needs a value); contact_ids replaces the job's
@@ -727,6 +920,10 @@ async function main(argv) {
     else if (a === '--auth') opt.auth = argv[++i];
     else if (a === '--status') opt.status = argv[++i];
     else if (a === '--search') opt.search = argv[++i];
+    else if (a === '--in-posting') opt.inPosting = true;
+    else if (a === '--force') opt.force = true;
+    else if (a === '--ids') opt.ids = String(argv[++i] ?? '').split(/[\s,]+/).filter(Boolean).map(Number);
+    else if (a === '--set') opt.set = argv[++i];
     else if (a === '--since') opt.since = argv[++i];
     else if (a === '--fields') opt.fields = String(argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--limit') opt.limit = Number(argv[++i]);
@@ -738,23 +935,37 @@ async function main(argv) {
   const [cmd, ...rest] = opt.pos;
   if (!cmd) usage('no command');
   if (opt.limit !== undefined && (!Number.isInteger(opt.limit) || opt.limit < 1)) usage('--limit takes a positive whole number');
+  if (opt.inPosting && !opt.search) usage('--in-posting goes with --search TEXT');
+  if (opt.set !== undefined && cmd !== 'jobs:posting') usage('--set belongs to jobs:posting');
   const badFields = (opt.fields ?? []).filter((f) => !JOB_COLUMNS.includes(f));
   if (badFields.length) usage(`unknown field(s) in --fields: ${badFields.join(', ')} — columns: ${JOB_COLUMNS.join(', ')}`);
   if (!opt.api && !opt.config && existsSync('crek.config.json')) opt.config = 'crek.config.json';
   const { db, baseDir } = resolveDb(opt);
   const pipe = await openDb(db, { baseDir, create: cmd === 'init' });
   const out = (v) => console.log(JSON.stringify(v, null, 1));
+  // A row's copy is never replaced from the command line without --force: the copy is the
+  // posting as it was read (crek-posting-text.mjs compares a new one and says same / unsure /
+  // different).
+  const guardCopy = async (id) => {
+    if (opt.force) return;
+    const job = await pipe.getJob(id, { postingText: true });
+    if (job?.[POSTING_FIELD]) throw new DbError(`#${id} already has posting_text — a copy is never overwritten; a different text is a separate posting (crek-posting-text.mjs compares them). --force replaces it, only on the user's explicit word`);
+  };
   const need = (v, what) => { if (v === undefined) usage(`${cmd} needs ${what}`); return v; };
   try {
     switch (cmd) {
       case 'info': {
         const s = await pipe.stats();
-        out({ backend: pipe.kind, where: pipe.where, jobs: Number(s.total), contacts: Number(s.contacts_count) });
+        out({ backend: pipe.kind, where: pipe.where, jobs: Number(s.total), contacts: Number(s.contacts_count),
+          [POSTING_FIELD]: await pipe.postingInfo() });
         break;
       }
       case 'init': out(await pipe.init()); break;
       case 'jobs:list': {
-        let list = await pipe.listJobs({ status: opt.status, search: opt.search });
+        const postingText = Boolean(opt.fields?.includes(POSTING_FIELD));
+        const flag = Boolean(opt.fields?.includes('has_posting_text'));
+        let list = await pipe.listJobs({ status: opt.status, search: opt.search, inPosting: opt.inPosting, postingText, flag });
+        if (opt.ids) list = list.filter((j) => opt.ids.includes(Number(j.id)));
         if (opt.since) list = list.filter((j) => String(j.found_at ?? '') >= opt.since);
         if (opt.limit) list = list.slice(0, opt.limit);
         if (opt.fields?.length) list = list.map((j) => Object.fromEntries(opt.fields.map((f) => [f, j[f] ?? null])));
@@ -762,16 +973,38 @@ async function main(argv) {
         break;
       }
       case 'jobs:get': {
-        const job = await pipe.getJob(need(rest[0], 'an id'));
+        const postingText = Boolean(opt.fields?.includes(POSTING_FIELD));
+        const flag = Boolean(opt.fields?.includes('has_posting_text'));
+        const job = await pipe.getJob(need(rest[0], 'an id'), { postingText, flag });
         if (!job) throw new DbError(`no job ${rest[0]}`);
-        out(job);
+        out(opt.fields?.length ? Object.fromEntries(opt.fields.map((f) => [f, job[f] ?? null])) : job);
+        break;
+      }
+      case 'jobs:posting': {
+        const id = need(rest[0], 'an id');
+        if (opt.set !== undefined) {
+          const text = readFileSync(opt.set === '-' ? 0 : resolve(opt.set), 'utf8');
+          // An empty input is a failed command upstream, never "clear the copy".
+          if (!text.trim()) throw new DbError('jobs:posting --set got no text — nothing stored (a copy is cleared only with jobs:update ID \'{"posting_text": ""}\' --force)');
+          await guardCopy(id);
+          if (!await pipe.updateJob(id, { [POSTING_FIELD]: text })) throw new DbError(`no job ${id}`);
+          out({ ok: true });
+          break;
+        }
+        const job = await pipe.getJob(id, { postingText: true });
+        if (!job) throw new DbError(`no job ${id}`);
+        if (job[POSTING_FIELD]) process.stdout.write(`${job[POSTING_FIELD]}\n`);
+        else console.error(`#${id} has no posting_text`);
         break;
       }
       case 'jobs:add': out({ id: await pipe.insertJob(readJsonArg(rest[0])) }); break;
-      case 'jobs:update':
-        if (!await pipe.updateJob(need(rest[0], 'an id'), readJsonArg(rest[1]))) throw new DbError(`no job ${rest[0]}`);
+      case 'jobs:update': {
+        const data = readJsonArg(rest[1]);
+        if (data && typeof data === 'object' && POSTING_FIELD in data) await guardCopy(need(rest[0], 'an id'));
+        if (!await pipe.updateJob(need(rest[0], 'an id'), data)) throw new DbError(`no job ${rest[0]}`);
         out({ ok: true });
         break;
+      }
       case 'jobs:append': {
         const [id, field, ...words] = rest;
         need(id, 'an id'); need(field, `a field (${APPEND_FIELDS.join(', ')})`);

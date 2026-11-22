@@ -25,7 +25,7 @@ Every field is documented in `${CLAUDE_PLUGIN_ROOT}/assets/crek.schema.json`. Sp
 Check that `crek.config.json` exists. If it does not, tell the user, offer the bootstrap interview
 (`../apply/references/bootstrap.md`, question 9 covers these settings) and stop. Otherwise run
 `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-config-check.mjs" crek.config.json` and mention any error
-or warning about `browser` or `mail` before going on.
+or warning about `browser` or `mail` before going on. When the check says the config is for an older CREK and lists **upgrade steps**, handle them as *Upgrade steps* in the apply skill's Step 0 before going on (the user may defer any).
 
 ## 1. Show the current setup
 
@@ -66,6 +66,15 @@ not just that a port answers. Nothing else in the browser is touched. Statuses:
   the user to start that browser with `--remote-debugging-address=127.0.0.1` (or without the
   address flag) — anyone on the network could drive it.
 
+**CREK's windows in chrome-shared**, when chrome-shared answers: `node
+"${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" status` (read only — it opens and closes nothing).
+It names the work window and any scan windows open now, and whether tabs can be put into a chosen
+window: `yes` — chrome-shared's tab-numbering extension is there, forms and the boards behind a
+login open in the background in the work window; `no` — the extension is missing (chrome-shared
+started with `CS_TAB_NUMBERS=0`, or an old chrome-shared): tabs still reach the work window, but by
+bringing it to the front each time — tell the user and suggest updating chrome-shared or turning
+the numbering back on. Put the answer in the Notes column of chrome-shared.
+
 **Mail**, when `mail.access` is `mcp`: check that the tools are in the session (`ToolSearch` with
 `mail.tool_prefix`), then make **one** read-only call that proves access without reading any
 message — with the claude.ai Gmail connector `search_threads` with `query: "newer_than:1d"`,
@@ -98,6 +107,11 @@ chromium --remote-debugging-port=9230 --user-data-dir="$HOME/.config/chromium-jo
 google-chrome --remote-debugging-port=9231 --user-data-dir="$HOME/.config/chrome-jobs"
 brave-browser --remote-debugging-port=9232 --restore-last-session
 ```
+
+`--restore-last-session` on the user's everyday browser brings back the windows and tabs of its
+last session when CREK starts it (`may_start`) — the user gets their browser back as they left it,
+and CREK's tab joins it in the background. Without the flag the browser opens its start page
+instead. Say which of the two the command does when the user sets it up; the choice is theirs.
 
 Then:
 

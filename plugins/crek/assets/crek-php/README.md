@@ -166,6 +166,19 @@ one (a status is never cleared). Scores, rates and ids must be whole numbers and
   is there and falls back to read-and-write on an older `api.php`.
 - The logs only grow: on MySQL they are `MEDIUMTEXT` (`schema.sql`). A database created by an
   older version keeps `TEXT` (64 KB) until altered — the `ALTER TABLE` is in `schema.sql`.
+- **Updating to crek 1.13 — the `posting_text` column.** The posting's own text (CREK posting
+  text, `skills/apply/references/database.md`) lives in a new column. Add it first, then deploy
+  the new `api.php` (an older `api.php` does not know the field and would drop it silently, so the
+  plugin refuses to send it there):
+  - SQLite: `ALTER TABLE jobs ADD COLUMN posting_text TEXT;`
+  - MySQL / MariaDB: `ALTER TABLE jobs ADD COLUMN posting_text MEDIUMTEXT DEFAULT NULL;` (or run
+    `schema.sql` again — it adds the column only when it is missing).
+
+  The new `api.php` says what it supports in `GET stats` (`features`), leaves `posting_text` out of
+  `GET jobs` unless `with=posting_text` is asked for, searches the posting URLs too (an older one
+  searched only titles and companies — the plugin then searches on its own side), refuses text
+  that looks like HTML (400) and answers 409 when the column is missing. The UI does not show or
+  edit the column.
 - Browsers refuse `fetch()` with credentials embedded in the URL — the SPA uses same-origin
   requests with `credentials: 'include'` (for basic auth, when there is one); the token comes from
   the header extension. Already handled in `index.php`.

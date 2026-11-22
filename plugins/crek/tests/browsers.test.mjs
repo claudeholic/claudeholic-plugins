@@ -74,6 +74,16 @@ test('browserProblems: types, ports, names, prefixes', () => {
   assert.deepEqual(browserProblems({ browser: { browsers: [{ name: 'chrome-shared', type: 'chrome-shared' }] }, mail: { access: 'none' } }).errors, []);
 });
 
+test('browserProblems: a chrome-shared note that still sends forms into an isolatedContext is a warning (1.13)', () => {
+  const p = browserProblems({ browser: { browsers: [
+    { name: 'chrome-shared', type: 'chrome-shared', notes: 'main browser; forms in isolatedContext, LinkedIn in the main window' },
+  ] } });
+  assert.match(p.warnings.join('\n'), /notes mentions isolatedContext — since CREK 1\.13 .*work window/);
+  assert.deepEqual(p.errors, []);
+  const ok = browserProblems({ browser: { browsers: [{ name: 'chrome-shared', type: 'chrome-shared', notes: 'main browser' }] } });
+  assert.ok(!ok.warnings.some((w) => /isolatedContext/.test(w)));
+});
+
 test('browserProblems: the old field next to the list is a warning; alone a note', () => {
   const both = browserProblems({ browser: { cdp_fallback_port: 9333, browsers: [{ name: 'chrome-shared', type: 'chrome-shared' }] } });
   assert.match(both.warnings.join('\n'), /cdp_fallback_port is ignored/);

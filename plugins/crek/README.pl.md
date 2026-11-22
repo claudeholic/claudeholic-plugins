@@ -27,13 +27,20 @@ uprawnieniach.
 ## Co potrafi
 
 - **Przeszukuje portale** — domyślnie 25 (polskie portale IT, globalne portale z pracą zdalną,
-  serwisy dla freelancerów, wyszukiwanie na stronach ATS-ów startupów). Odrzuca to, co wyraźnie
-  nie jest Twoim typem roli, czyta resztę i sprawdza każde znalezisko z tym, co już widziałeś.
+  serwisy dla freelancerów, wyszukiwanie na stronach ATS-ów startupów). Po tytule odrzuca tylko
+  to, co mu każesz (`criteria.title_filter`, który można wyłączyć: wtedy czyta każdą znalezioną
+  ofertę), czyta resztę i sprawdza każde znalezisko z tym, co już widziałeś. Oferty ocenionej
+  wcześniej i niezmienionej od tego czasu nie czyta i nie ocenia od nowa.
 - **Ocenia ofertę względem Twojego CV** — ocena (1–10) to odsetek obowiązkowych wymagań oferty,
-  które pokrywa Twoje główne CV, liczony zawsze tak samo. Sprawdza też twarde kryteria (forma
-  umowy, minimalna stawka, tryb pracy, technologie, których nie chcesz): każde niespełnione
-  kosztuje punkt i trafia na początek Minusów. Oferta zostaje na liście — to Ty decydujesz, czy
-  ją skreślić.
+  które pokrywa Twoje główne CV, przy czym wymagania stanowiące sedno pracy liczą się podwójnie;
+  liczona zawsze tak samo (`assets/crek-score.mjs`). Sprawdza też twarde kryteria (forma umowy,
+  minimalna stawka, tryb pracy, technologie, których nie chcesz): każde niespełnione kosztuje
+  punkt i trafia na początek Minusów — tak samo, jeśli je ustawisz, rodzina ról, której unikasz,
+  poziom stanowiska spoza celu i zwroty, których nie chcesz (każdy z własną karą, odejmowaną na
+  końcu). Oferta zostaje na liście — to Ty decydujesz, czy ją skreślić.
+- **Zapisuje treść każdego ogłoszenia** — kopiuje ją ze strony do bazy (`posting_text`: akapity,
+  pogrubienia, listy i nagłówki, bez HTML) w chwili czytania ogłoszenia, więc jest dostępna także
+  wtedy, gdy ogłoszenia już nie ma: do porównań, na pytanie rekrutera, przed rozmową.
 - **Pokazuje oferty w jednej tabeli, po dziesięć** — `Tab | Oferta | Stawka | Dopasow. | Plusy |
   Minusy | Komentarze`. Każda oferta z partii jest otwarta w przeglądarce, kolumna Tab to numer
   karty. Plusy i Minusy to pokryte i brakujące wymagania, nie opinie. W Komentarzach są Twoje
@@ -41,12 +48,17 @@ uprawnieniach.
 - **Wyłapuje powtórki i zamknięte ogłoszenia** — ta sama praca często wraca przez inny portal
   albo inną agencję. CREK porównuje adresy, numery referencyjne, własne numery ogłoszeń portali
   (nofluffjobs daje każdemu miastu ogłoszenia osobny URL, ale jeden numer) i identyfikatory
-  formularzy.
+  formularzy, a także treści ogłoszeń.
   Udowodniona powtórka trafia do bazy jako duplikat, prawdopodobna powtórka czegoś, na co już
-  aplikowałeś, ląduje pod tabelą, słabsze podejrzenie — w Komentarzach. To, czy oferta wciąż
+  aplikowałeś, ląduje pod tabelą, słabsze podejrzenie — także ta sama treść od innej agencji —
+  w Komentarzach, do Twojej decyzji. Ten sam URL z wyraźnie inną treścią to nowe ogłoszenie, z niemal identyczną — to samo po edycji. To, czy oferta wciąż
   przyjmuje zgłoszenia, jest sprawdzane przy skanie i jeszcze raz tuż przed pokazaniem partii.
-- **Dopasowuje CV do oferty** — zmienia kolejność i sformułowania tego, co już jest w Twoim CV.
-  Każdy wariant to mały skrypt w Pythonie, który tworzy HTML drukowany do PDF.
+- **Buduje CV pod ofertę** — za każdym razem od nowa, z szablonu pluginu i wyłącznie z Twojego
+  głównego CV (nigdy z CV wysłanego wcześniej: to archiwum), zmieniając kolejność i sformułowania
+  tego, co już jest w CV. Mały skrypt w Pythonie tworzy HTML drukowany do PDF; przed PDF-em, przed
+  pokazaniem go Tobie i tuż przed wgraniem sprawdzenie pilnuje, żeby nie było w nim żadnej
+  zakazanej frazy (`cv.rules`) i żeby był to dokładnie ten PDF zbudowany pod tę ofertę z dzisiejszego
+  CV głównego.
 - **Wypełnia formularze** — Ashby, Greenhouse, Traffit, Personio, eRecruiter, Pracuj.pl, LinkedIn
   i zwykłe formularze, każdy z opisanymi pułapkami. Przepisuje dane z CV do formularza; odpowiedzi,
   w których liczy się ton, najpierw przygotowuje do Twojej akceptacji.
@@ -63,7 +75,8 @@ uprawnieniach.
 | Node.js **>= 22.13** | skrypty (wbudowane `fetch`, `WebSocket`, `node:sqlite`) | zawsze (bez SQLite wystarczy >= 22) |
 | plugin `chrome-shared` **>= 1.3.2** | przeglądarka, w której CREK czyta portale i wypełnia formularze (port CDP 9226, numery kart `[N]`) | zawsze — instaluje się jako zależność |
 | Python 3 | buduje warianty CV (`assets/cv-template/build_cv.py`) | do dopasowywania CV |
-| `pdftotext` (poppler-utils) | czyta główne CV | zalecany — bez niego CV jest czytane w przeglądarce |
+| `pdftotext` (poppler-utils) | czyta główne CV i tekst zbudowanego CV | zalecany — bez niego CV jest czytane w przeglądarce |
+| LibreOffice (`soffice`) | eksportuje główne CV do PDF z edytowanego `.doc` / `.docx` (`cv.master_source`) | opcjonalnie |
 | `pdftk` | usuwa numer karty z tytułu w metadanych PDF | opcjonalny — gdy go brak, pojawia się ostrzeżenie |
 | klient `mysql` / `mariadb` | połączenie z bazą MySQL / MariaDB | tylko dla `db.backend: mysql` |
 | PHP >= 7.4 (zalecane 8.x) z `pdo_sqlite` lub `pdo_mysql` (Debian/Ubuntu: `php-cli php-sqlite3`) | opcjonalny interfejs WWW | tylko dla interfejsu |
@@ -113,7 +126,8 @@ ustawia ich filtry, czyta oferty z krótkiej listy, sprawdza je z bazą, ocenia 
 `new`. To prawdziwe przeglądanie, strona po stronie, więc chwilę trwa. Portale, na których
 jesteś zalogowany (LinkedIn, Indeed i podobne), dostaje jeden osobny agent, który przegląda je jak
 człowiek: jedna karta i jedna czynność naraz, przewijanie z kilkusekundowymi przerwami — tyle stron
-wyników i ofert, ile potrzeba do skanu, ale nigdy kilka naraz.
+wyników i ofert, ile potrzeba do skanu, ale nigdy kilka naraz. Skan pracuje we własnych oknach,
+które otwierają się pod oknem, w którym pracujesz, i nie zabierają fokusu (*Okna CREK* niżej).
 
 **3. Tabela.** Najpierw krótkie podsumowanie skanu: dla każdego portalu, ile ofert obejrzano, ile
 przeszło filtr, ile dopuszczono po analizie i ile dostało ocenę 9 lub więcej. Potem pierwsze
@@ -134,9 +148,11 @@ i lista przeszukanych portali. Licznik mówi, ile zostało (`10 z 37`).
 **4. Twoja decyzja.** `21 i 24 wyślij, reszta odrzuć`. Oferty 21 i 24 idą do aplikowania;
 pozostałe osiem z tej partii dostaje status `declined`. Nic poza tą partią się nie zmienia.
 
-**5. Aplikowanie.** Przy każdej ofercie Claude jeszcze raz sprawdza bazę, wybiera albo buduje
-wariant CV, otwiera formularz i wypełnia standardowe pola z configu. Nowy wariant CV i każda
-odpowiedź opisowa (motywacja, „własnymi słowami”) czekają na Twoją akceptację. Zgłoszenie uznaje
+**5. Aplikowanie.** Przy każdej ofercie Claude jeszcze raz sprawdza bazę, buduje pod nią CV
+z Twojego głównego CV, otwiera formularz w swoim oknie roboczym (w tle, nie na Twojej partii)
+i wypełnia standardowe pola z configu. CV i każda odpowiedź opisowa (motywacja, „własnymi
+słowami”) czekają na Twoją akceptację — odpowiedzi pokazane razem z ogłoszeniem i całym
+formularzem. Zgłoszenie uznaje
 za wysłane dopiero wtedy, gdy strona to potwierdzi. Potem mówi, co poszło gdzie, z jakim CV
 i jaką stawką, i zapisuje to w bazie.
 
@@ -194,6 +210,23 @@ uruchomieniu i którymi zarządza `crek:browsers`, decydują, co się dzieje, gd
 debugowania odpowiada, jedna pusta karta otwiera się w tle i zamyka, narzędzia poczty odpowiadają.
 W przeglądarce z Twoim codziennym profilem Claude pracuje w jednej własnej karcie, nie dotyka
 Twoich kart i nigdy nie zamyka ani nie restartuje przeglądarki.
+
+### Okna CREK
+
+W chrome-shared CREK trzyma swoją pracę z dala od Ciebie, w trzech rodzajach okien:
+
+| Okno | Co w nim jest | Profil |
+|---|---|---|
+| **Prezentacji** | partia ofert, którą przeglądasz, oferty otwarte na prośbę — nic więcej; żaden agent niczego tam nie otwiera, nie zamyka ani nie przełącza | współdzielony, zalogowany |
+| **Robocze** (jedno) | każdy formularz zgłoszenia, z logowaniem i bez, portale z logowaniem w czasie skanu, podglądy CV, krótkie karty skryptów; agenci pracujący równolegle dokładają tu karty, żaden nie otwiera własnego okna; formularz zostawiony Tobie do dokończenia zostaje tutaj, z numerem karty | współdzielony, zalogowany |
+| **Skanu** (jedno na skan) | portale bez logowania w czasie skanu; zamykane na koniec skanu | osobny, izolowany kontekst (zgody na cookies klikane tam nie trafiają do Twojego profilu) |
+
+Okno robocze i okno skanu otwierają się **pod oknem, w którym pracujesz**, i nie zabierają
+fokusu; karty otwierają się w nich w tle. Pierwsza karta okna roboczego („CREK work window”)
+i pierwsza karta okna skanu („CREK Anchor”) trzymają okno otwarte — zostaw je. Działa to dzięki
+rozszerzeniu chrome-shared, które numeruje karty (`assets/crek-window.mjs`); bez niego karty też
+trafiają do okna roboczego, ale przez wyciągnięcie go na wierzch. Zapasowa przeglądarka z Twoim
+profilem dostaje jedną kartę w tle w oknie, którego używałeś ostatnio, bez własnego okna CREK.
 
 ## Portale i praca poza Polską
 
@@ -352,6 +385,13 @@ Interfejs WWW jest opcjonalny i działa na każdej z baz:
 
 Szczegóły: `assets/crek-php/README.md` i `skills/apply/references/database.md`.
 
+**Aktualizacja do 1.13:** baza dostaje kolumnę na treść ogłoszeń, `posting_text`. Uruchom raz
+`node assets/crek-db.mjs --config crek.config.json init` (SQLite, MySQL — bezpieczne do
+powtórzenia); dla aplikacji WWW dodaj kolumnę poleceniem ALTER z `assets/crek-php/README.md`,
+a potem wgraj nowy `api.php`. Do tego czasu wszystko działa jak wcześniej, tylko kopie nie są
+zapisywane. `jobs:list` i `jobs:get` nie wypisują tej kolumny, dopóki się o nią nie poprosi
+(`--fields …,posting_text`, `jobs:posting ID`).
+
 ## Konfiguracja
 
 Wszystko, co osobiste, jest w `crek.config.json`, tworzonym przez wywiad przy pierwszym
@@ -362,11 +402,33 @@ CV na dysku; skan i aplikowanie uruchamiają go przed startem. Pola dodane w now
 opcjonalne: starszy config dalej działa, a sprawdzenie mówi, co nowego. Config możesz edytować
 sam albo poprosić o to Claude.
 
+**Aktualizacje.** Config zapisuje wersję CREK, do której był ostatnio doprowadzony
+(`crek_version`). Po aktualizacji pluginu sprawdzenie wypisuje wszystkie kroki wersji pośrednich
+z `assets/migrations.json` — pola do zmiany, ustawienia do decyzji, bazę i serwer, jednorazowe
+propozycje — z oznaczeniem, co już zrobione; Claude przechodzi je z Tobą i na koniec ustawia wersję
+(`crek-config-check.mjs --mark-migrated`). To, co odłożysz, niczego nie blokuje.
+
+**Zmiany w 1.13** — sprawdzenie o nich mówi i podpowiada, co wpisać zamiast:
+
+- Nie ma już `cv.build_template`: każde CV powstaje z szablonu pluginu i głównego CV. Nowe w `cv`:
+  `language` (język CV: kod, `posting` albo `ask`; bez pola — angielski), `master_source` (plik
+  `.doc` / `.docx`, który edytujesz; CREK ostrzega, gdy jest nowszy od PDF-a, i eksportuje go),
+  `photo` oraz elementy `rules`, które mogą mieć dokładne frazy do zakazania (`{"rule": "…",
+  "forbid": ["…"]}`).
+- `pipeline.silence_means` zastępują `pipeline.silence_after_days` (domyślnie 21)
+  i `pipeline.silence_status` (`rejected`, `closed` albo `keep`): czym staje się zgłoszenie bez
+  kontaktu z drugiej strony, sprawdzane przy przeglądach (`assets/crek-silence.mjs`).
+- Nowe w `criteria`: `title_filter` (odsiew po tytule, z wyłącznikiem), `seniority` (docelowy
+  poziom, wyłączony, dopóki go nie włączysz), `penalty_phrases` (zwroty obniżające ocenę, każdy
+  o własną liczbę punktów).
+
 **Model agentów CREK.** Skan uruchamia swoich agentów — tych, którzy zbierają oferty z portali,
 tego jednego od portali, na których jesteś zalogowany, i tych, którzy czytają oferty dokładnie
-i je oceniają — jako własne typy agentów CREK (`crek:collector`, `crek:login-board`,
-`crek:assessor`, w `agents/`), na modelu z `agents.model` w configu; `agents.roles` ustawia inny
-model jednej roli. Bez tego pola: najnowszy Sonnet (`sonnet`). Główna sesja zostaje na modelu,
+i je oceniają, oraz tego taniego, który mówi, czy prawdopodobna powtórka to ogłoszenie już
+obecne w bazie — jako własne typy agentów CREK (`crek:collector`, `crek:login-board`,
+`crek:assessor`, `crek:comparer`, w `agents/`), na modelu z `agents.model` w configu;
+`agents.roles` ustawia inny model jednej roli. Bez tego pola: najnowszy Sonnet (`sonnet`) —
+porównujący działa na `haiku`, chyba że `agents.roles.comparer` mówi inaczej. Główna sesja zostaje na modelu,
 który wybrałeś.
 
 - Alias — `sonnet`, `opus`, `haiku`, `fable` — oznacza najnowszą wersję tej rodziny u Twojego

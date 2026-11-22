@@ -126,10 +126,11 @@ size for this batch.
 - **Switching to the next batch, once both conditions hold:** open the new batch in a new batch
   window, in table order, and close in the same step every tab of the previous batch **and every
   other tab this session or its agents left open** (postings opened on request, research pages,
-  finished forms, CV previews, a scan's anchor and its window) — `crek-batch-tabs.mjs open --rows
-  … --replace <those [N]>` (*The batch window* below); tabs without an `[N]` (a scan's anchor, a
-  fallback browser's tab) are closed with the tool that opened them. Only tabs the user opened
-  themselves stay. Then run `crek-batch-tabs.mjs check` on the new batch and list the pages: the
+  finished forms and CV previews in the work window) — `crek-batch-tabs.mjs open --rows
+  … --replace <those [N]>` (*The batch window* below); a scan's window still open closes with
+  `crek-window.mjs close-scan --name <the scan>`, tabs without an `[N]` (a fallback browser's tab)
+  with the tool that opened them. A form left for the user to finish stays open in the work window
+  until the user says it is done. Only tabs the user opened themselves stay. Then run `crek-batch-tabs.mjs check` on the new batch and list the pages: the
   new window holds exactly the batch, and nothing of this session is left anywhere else. Never
   report "closed the previous batch" without this check. Never leave the old batch open next to
   the new one, and never spread one batch over two windows — the user must see exactly the
@@ -149,13 +150,17 @@ size for this batch.
 
 The batch the user looks at opens in **one window of its own, the whole batch together, in the
 table's order** — every batch: the first one of a scan, "next 10", a re-shown table, "open the
-first 10", postings opened on request.
+first 10", postings opened on request. This is the **presentation window**, the user's: CREK
+shows postings there and does nothing else. Agents never open, close, select or navigate a tab
+in it; their work — forms, login boards, CV previews, the scripts' own tabs — goes into **CREK's
+work window** (`assets/crek-window.mjs work`, *Window* in the apply skill), and a scan's reading
+into the scan's own window (*One browser window per scan* in the job-scan skill).
 
 - **One window, the shared profile.** The batch opens in the shared, logged-in browser profile
   (chrome-shared without `isolatedContext`), because some postings show only to a signed-in user
   (LinkedIn, Indeed and the like) and the batch is never split: postings behind a login and
   postings without one sit in the same window. Every tab therefore has its `[N]`. Not the scan's
-  window, not the user's own window, not an isolated context.
+  window, not the work window, not the user's own window, not an isolated context.
 - **The tab strip is the table.** Tabs run left to right in the order of the table's rows (the
   sort order, *The table* above), and their `[N]` numbers grow in the same order: the first row
   has the lowest number, the last row the highest. A batch whose tabs are out of that order, or
@@ -169,9 +174,11 @@ first 10", postings opened on request.
   ```
 
   `--rows` lists the batch **in table order** (`id`, `url` = `source_url`). The first row opens a
-  new window, every later row a background tab at its end; after every tab the script checks the
-  window it landed in, and one that lands elsewhere (the user clicked into another window) is
-  closed and opened again, once — then the run is undone and exits 3: open the batch again. Tabs
+  new window, every later row a background tab at its end — put straight into that window through
+  chrome-shared's tab-numbering extension, whatever window the user clicks into meanwhile. Without
+  the extension the script checks after every tab the window it landed in, and one that lands
+  elsewhere (the user clicked into another window) is closed and opened again, once — then the run
+  is undone and exits 3: open the batch again. Tabs
   open one after another, each loaded before the next, with a random 2–4 s pause after a board the
   user is signed in to (more such boards with `--paced-hosts`) — the pace for showing a batch;
   browsing and reading those boards keep the 3–6 s of *Boards you are signed in to* in
@@ -193,13 +200,17 @@ first 10", postings opened on request.
 - **Check before printing.** `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-batch-tabs.mjs" check --tabs
   <the Tab numbers, in table order>` says whether they are one window, in table order, with no
   other tab in that window (exit 4 and one `!` line per problem otherwise). A tab of someone else's
-  in the batch window (another session's `new_page` landed there) is not closed: open the batch
-  again. Print the table only after a clean check.
+  in the batch window (another session's `new_page` landed there — CREK's own agents never put one
+  there) is not closed: open the batch again. Print the table only after a clean check.
 - **When the window closes.** The batch stays open while the user works through it. When the
   review is over — the user has ruled on the last batch, set the rest aside ("skip the rest"), or
   asks to close — close every tab of the batch (`crek-batch-tabs.mjs close --tabs …`): the window
-  goes with its last tab. Leave nothing of this session behind: no old batch, no anchor, no empty
-  window. If the user closes the window themselves, nothing breaks: the next batch opens a new one.
+  goes with its last tab. Then close the work window when nothing is left in it — `node
+  "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" close-work` closes it only when its anchor is its
+  last tab and otherwise names what is still there (a form left for the user stays, and the window
+  with it). Leave nothing of this session behind: no old batch, no scan's window, no empty
+  window. If the user closes a window themselves, nothing breaks: the next batch opens a new one,
+  the next `crek-window.mjs work` a new work window.
 
 ## Closed postings
 
@@ -239,10 +250,12 @@ job-scan skill). A LinkedIn tab is never `open`: without the closed phrase it is
   step 6).
 - **`closed`, row already `applied` or later** → the status stays (the application exists); in a
   list of sent applications put `report.value.closed` in Comments.
+- **The copy stays.** A closed posting's `posting_text` is never replaced by the closed page:
+  the copy made while it was open is what the user and later comparisons go by.
 - **`unknown`** → look at the tab yourself (snapshot or screenshot) before printing and judge
-  what the page says; if it is closed in any wording, handle it as above. For LinkedIn, the
-  `linkedin-mcp` tools may answer instead when they are installed (*LinkedIn* in the job-scan
-  skill); never a script or an API call of your own.
+  what the page says; if it is closed in any wording, handle it as above. A LinkedIn tab is read
+  in the browser like any other (*LinkedIn* in the job-scan skill); never a script or an API call
+  of your own.
 - **`open`** on a board judged by its phrases alone (the reason says *fast path*) → the script
   only knows some wordings: skim the tab's text, and if it says the posting no longer takes
   applications in other words, it is closed. Never add the wording to `boards.json`, the
@@ -272,8 +285,9 @@ row by URL (`--tabs 306=1169` names it), extracts reference numbers and ATS form
 (`assets/crek-refs.mjs`, see *Reference numbers* in the job-scan skill), runs `crek-match.mjs` and
 prints one verdict per tab with the note to record. `--open-earlier` opens the earlier entry's
 page in one tab of its own when that entry stores no refs, and closes it — except a LinkedIn
-page, which it never opens (a warning names the entry: compare its refs yourself, through
-`linkedin-mcp` or the page in the browser). LinkedIn's external Apply is a button without a link,
+page, which it never opens (a warning names the entry: compare its refs yourself, on the page in
+the browser). An earlier entry with a copy of its text (`posting_text`) is compared by the copy —
+its page is not opened at all, and a page that is gone no longer leaves the comparison blind. LinkedIn's external Apply is a button without a link,
 so for a LinkedIn tab the apply target is not read; when it matters (a `!` hit on an applied
 entry), click Apply, read the employer's URL and pass it to `crek-match.mjs` as `apply_url`.
 Read only. Without a browser, `--ids <row ids>` decides from stored data. Problems (no such row,
@@ -289,18 +303,23 @@ to record. Then:
   posting in sort order, added at the end of the batch window and checked the same way. List it under the table in *Already in the
   pipeline* with `report.value.same_posting`.
 - **`in_pipeline`** — not provably equal, but the same company/agency and the same normalised
-  title as an entry applied to (`applied`, `interview`, `offer`). **Not a row either**: the
+  title as an entry applied to (`applied`, `interview`, `offer`), or the same text (95% or more in
+  common, both ways). **Not a row either**: the
   status stays, close its tab, fill its place, and list it under the table in *Already in the
   pipeline* (`report.section.in_pipeline`) with id, status and date, worded with
   `report.value.likely_same_posting` (PL `#1131 Fabrikam — najpewniej to samo ogłoszenie co #874
   Fabrikam, applied 27.10`). Append the printed note to its `notes` so the next batch skips it too.
 - **`keep`** — everything else: a `!` hit on a `new`, `skipped` or `declined` entry stays in the
   table as today, with its template comment in Comments (`report.value.likely_same_posting`,
-  `report.value.previously_skipped`).
+  `report.value.previously_skipped`). A text only **similar** to an applied entry's (80–95%, or one
+  inside the other — an agency's intro and footer around the same client text) is `keep` too: the
+  posting **stays a row of the batch**, with the printed note in Comments
+  (`report.value.same_body`, "most likely the same posting as #503 (88% of the text) — your call"),
+  so the user decides on it in the table.
 - **`unknown`** (no tab, an error) → check the posting yourself before printing.
 
 Never put a posting in front of the user for a decision when an entry for it was already applied
-to without saying so first — in the table that means it is not there, it is in *Already in the
+to without saying so first (a similar text says so in Comments) — in the table that means it is not there, it is in *Already in the
 pipeline*. A posting the user explicitly asks about anyway is answered with that entry first.
 
 ## User commands
@@ -325,6 +344,50 @@ batch), with the date and `note.skipped` (EN `skipped without review` / PL `pomi
 przeglądu`) appended to `notes` — the candidate did not look at them, so nothing was decided. Skipped rows leave "next 10" and "what is open" like
 decided ones, but a later scan that meets the same posting brings it back as new (job-scan skill,
 step 6). Ambiguous wording → ask which one.
+
+## The posting's text — a second chance
+
+A row the scan could not copy (`posting_text` empty — a refused copy, a board the copy did not
+reach) gets its copy while its tab is open in the batch anyway: right after the closed check, for
+every row of the batch whose verdict is not `closed` and whose copy is missing (`crek-db.mjs
+jobs:list --ids <the batch's ids> --fields id,has_posting_text` says which, without reading any
+copy), `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs"
+capture --tabs <N>=<id>,… --config crek.config.json` — read only, straight into the row; LinkedIn
+tabs one at a time (*Boards you are signed in to* in `ats-playbook.md`). A row that already has a
+copy is never re-copied in the batch.
+
+## Silent applications
+
+At every review of the pipeline — "what did we send", "status of applications", a summary of what
+is open — and before the report of a scan, check for applications the other side has gone quiet
+on:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/assets/crek-silence.mjs" --config crek.config.json
+```
+
+It lists the `applied` / `interview` rows with no word from the other side for
+`pipeline.silence_after_days` (21 when not set) or more days — counted from the later of their last
+contact (a reply, a meeting, a `←` line), our application and a material we sent (`→`); our
+reminders (`↻`) never restart it, and a date ahead (a meeting, a date they gave) holds it — and
+what `pipeline.silence_status` makes of them. A row with a date without a year in its logs is only listed
+with a warning and never changed — `--fix-dates` (below) gives those dates a year first. Read the
+`communication` of each listed row: when the last contact from the other side is newer than the
+date shown (a call nobody marked), it is not silent — leave it. For the rest, with `silence_status` `rejected` or
+`closed`, run `crek-silence.mjs --config crek.config.json --apply <ids> --confirmed` (`--confirmed` is your word that you read each row's log; dates are read anywhere in `communication`, `meetings` and `notes`, but a call nobody wrote down is not there): the status changes and a
+dated note goes into `notes` (`note.silent_rejection`, EN `21.11.2026: silent rejection — no reply
+since 25.10 (3 weeks)` / PL `21.11.2026: ciche odrzucenie — brak odpowiedzi od 25.10 (3 tyg.)`;
+`note.silent_closed` for `closed`). A silent rejection is a rejection: it counts in
+`criteria.blockers.exclude_rejecting_companies` like any other. Tell the user what was closed —
+under the table, in `report.section.silent` (EN *Closed after silence* / PL *Zamknięte po ciszy*),
+one line per row: `#812 Contoso — SRE: <the note>`. With `keep` nothing is changed; the rows are
+listed there as quiet for so many days. Rows closed for silence before crek 1.13 stay as they are.
+
+**Dates without a year** (older logs: `18.11: call`) are never guessed. `crek-silence.mjs --config
+crek.config.json --fix-dates` proposes a year for each from the row itself (the dated lines around
+it, else `found_at`) and marks the ones it is unsure of; show them to the user, then
+`--fix-dates --apply <ids> [--year <id>=YYYY] --confirmed` writes them, after saving the fields as
+they were into `tmp/crek-backups/dates.<date>.json` (0600). A one-time step of the 1.13 upgrade.
 
 ## Scan summary
 
@@ -355,12 +418,16 @@ reported no counts. Never count by hand — print what the script prints:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/assets/crek-scan-summary.mjs" --config crek.config.json --counts - --ids <every admitted row id> <<'JSON'
-[{"crek_scan_counts": [{"board": "justjoin", "viewed": 64, "collected": 11}]}]
+{"crek_scan_counts": [{"board": "justjoin", "viewed": 64, "collected": 11}, {"board": "nofluffjobs", "viewed": 41, "collected": 6}]}
+{"crek_scan_counts": [{"board": "linkedin", "viewed": 25, "collected": 4}]}
 JSON
 ```
 
 `--counts` takes the counts every collector reported (*Counts for the scan summary* in the
-job-scan skill), pasted as they came; `--ids` the rows step 7 recorded as `new` or brought back to
+job-scan skill), pasted as they came — one `{"crek_scan_counts": …}` line per agent (one JSON
+array of them works too; a line with report text around the JSON is read; a broken line or entry
+is skipped with a warning and the rest is counted; boards by `key`, a name in other case or
+punctuation is matched to its key); `--ids` the rows step 7 recorded as `new` or brought back to
 `new`. Their board and score are read from the pipeline. A warning on stderr — a `source` that is
 not a board's name, a board without counts, more admitted than passed the filter — is fixed
 before printing (correct the row's `source` with `jobs:update`) or named under the table.

@@ -19,7 +19,8 @@ doing — leave them alone.
 ## Before printing anything
 
 0. Check that `crek.config.json` exists. If it does not, there is no pipeline to show: tell the
-   user, offer the bootstrap interview (`../apply/references/bootstrap.md`) and stop.
+   user, offer the bootstrap interview (`../apply/references/bootstrap.md`) and stop. Otherwise
+   run `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-config-check.mjs" crek.config.json`. When the check says the config is for an older CREK and lists **upgrade steps**, handle them as *Upgrade steps* in the apply skill's Step 0 before going on (the user may defer any).
 1. Read `../apply/references/reporting.md` **in full, every time** — columns, what goes in each
    column, sort order, batches, what goes below the table. Do not work from memory of an earlier
    read: that is exactly how layouts drift.
@@ -56,9 +57,11 @@ invent a different layout for it.
 
 Default batch: **10**. The user may ask for another size; use it for that batch.
 
-Every posting in the batch is open in the browser — the whole batch in one window of its own, in
-the shared logged-in profile, tabs in the table's order with `[N]` growing along it (*The batch
-window* in reporting.md) — with its tab number in the Tab column:
+Every posting in the batch is open in the browser — the whole batch in one window of its own, the
+presentation window, in the shared logged-in profile, tabs in the table's order with `[N]` growing
+along it (*The batch window* in reporting.md) — with its tab number in the Tab column. That window
+is the user's to look at: no agent opens, closes or navigates anything in it; their work goes
+into CREK's work window (`assets/crek-window.mjs`, *Window* in the apply skill).
 
 0. **Only when both conditions in reporting.md hold:** the user has verified the current batch (you
    have their ruling on it, or an explicit "close" / "zamknij") **and** asks for the next. Otherwise leave the
@@ -67,12 +70,14 @@ window* in reporting.md) — with its tab number in the Tab column:
    old tabs): `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-batch-tabs.mjs" open --rows - --replace <[N]
    of every tab this session or its agents left open>` with the rows **in table order** on stdin
    (`[{"id": …, "url": …}]`). `--replace` takes the previous batch and every other leftover —
-   postings opened on request, research pages, finished forms, CV previews. A scan's anchor and
-   tabs without an `[N]` close with the tool that opened them (`close_page`). Only the user's own
-   tabs stay. Exit 3 means a tab kept landing in another window and nothing was left open: run
+   postings opened on request, research pages, finished forms, CV previews. A scan's window still
+   open closes with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" close-scan --name <the
+   scan>`, tabs without an `[N]` with the tool that opened them (`close_page`). A form left for the
+   user to finish stays in the work window. Only the user's own tabs stay. Exit 3 means a tab kept landing in another window and nothing was left open: run
    it again.
 2. **One batch = one window, in table order.** The script opens the first row as a new window and
-   every later row as a background tab at its end, in the shared logged-in profile (no
+   every later row as a background tab at its end (straight into that window through
+   chrome-shared's tab-numbering extension), in the shared logged-in profile (no
    `isolatedContext`): postings that need the user's login (LinkedIn, Indeed and the like) and the
    rest sit together, never in two windows. It opens the tabs one after another, each loaded
    before the next, with a random 2–4 s pause after a signed-in board (the pace for showing a
@@ -108,8 +113,7 @@ window* in reporting.md) — with its tab number in the Tab column:
    script's phrases alone — → read the tab yourself before printing: the phrase list is a fast
    path, a closed posting in other words is still closed (never add phrases anywhere). A
    LinkedIn tab without the closed phrase is always `unknown` (the script reads page text only,
-   no LinkedIn API): read it, or ask the `linkedin-mcp` tools when they are installed (*LinkedIn*
-   in the job-scan skill). Details: *Closed postings* in reporting.md. Postings close within hours of a
+   no LinkedIn API): read it in its tab (*LinkedIn* in the job-scan skill). Details: *Closed postings* in reporting.md. Postings close within hours of a
    scan — this check is what keeps a "Kandydaci nie są już akceptowani" page out of the batch.
 6. **Resolve repeats of applied postings, alongside step 5** — every row with a `!` likely-same
    hit (or a possibly-same-client suspicion) on an entry `applied` / `interview` / `offer` /
@@ -124,6 +128,15 @@ window* in reporting.md) — with its tab number in the Tab column:
    `keep` rows stay, with the template comment. Details: *Repeats of applied postings* in
    reporting.md. Never ask the user to rule on something already applied to without saying so
    first.
+
+7. **Copy the missing texts** — for every row of the batch not `closed` in step 5 whose
+   `posting_text` is empty: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs" capture --tabs
+   <N>=<id>,… --config crek.config.json` (read only; *The posting's text — a second chance* in
+   reporting.md).
+8. **Silent applications** — at a review of sent or open applications, and before a scan's
+   report: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-silence.mjs" --config crek.config.json`, then
+   `--apply <ids> --confirmed` on the rows that really had no contact from the other side (*Silent applications* in
+   reporting.md); what was closed goes under the table in `report.section.silent`.
 
 Open only postings that have been checked and scored — an unscored posting is not ready to show.
 
@@ -156,15 +169,19 @@ tabs again.
   question to ask, not a reason to close its tabs.
 - **When the review is over** — the last batch is ruled on, the rest is set aside, or the user asks
   to close — close every tab of the batch (`crek-batch-tabs.mjs close --tabs …`) and every other
-  tab or window this session left open, a scan's anchor included (*When the window closes* in *The
-  batch window*, reporting.md).
+  tab or window this session left open, a scan's window included (`crek-window.mjs close-scan`),
+  then the work window when nothing is left in it (`crek-window.mjs close-work`; a form left for
+  the user keeps it open) — *When the window closes* in *The batch window*, reporting.md.
 
 ## Do not
 
 - Do not print a batch with `—` in every Tab cell: that means the tabs were not opened.
 - Do not print a batch split over two windows or with its tabs out of the table's order, and do
   not add tabs to an open batch out of order — open it again (step 1).
-- Do not leave tabs or windows behind: an old batch, a scan's anchor, research pages.
+- Do not leave tabs or windows behind: an old batch, a scan's window, research pages, an empty
+  work window.
+- Do not open anything for an agent's work in the batch window — forms, research and CV previews
+  go into the work window.
 - Do not print a batch without the closed check (step 5 above), and never show a closed posting
   as a normal row.
 - Do not print a batch without the repeat check (step 6 above), and never show a repeat of an

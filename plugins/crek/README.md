@@ -26,25 +26,38 @@ config check may warn about their permissions every time.
 ## What it does
 
 - **Scans job boards** — 25 boards by default (Polish IT boards, global remote boards, freelance
-  marketplaces, searches on startup ATS sites). It drops what is plainly not your kind of role,
-  reads the rest and checks each find against everything you have already seen.
+  marketplaces, searches on startup ATS sites). It drops by title only what you tell it to
+  (`criteria.title_filter`, which can be off: then every posting found is read), reads the rest
+  and checks each find against everything you have already seen. A posting scored before and
+  unchanged since is not read and scored again.
 - **Scores each posting against your CV** — the score (1–10) is the share of the posting's
-  mandatory requirements that your master CV covers, computed the same way every time. Your hard
-  criteria (contract type, minimum rate, work mode, technologies you refuse) are checked too: a
-  failed one costs a point and is listed first under Cons. The posting stays in the list — you
-  decide whether it ends it.
+  mandatory requirements that your master CV covers, the requirements the job is built around
+  counting twice, computed the same way every time (`assets/crek-score.mjs`). Your hard criteria
+  (contract type, minimum rate, work mode, technologies you refuse) are checked too: a failed one
+  costs a point and is listed first under Cons — and so, when you set them, does a role family
+  you avoid, a level outside your target, and phrases you never want (each with its own penalty,
+  applied last). The posting stays in the list — you decide whether it ends it.
+- **Keeps each posting's own text** — copied from the page into the pipeline (`posting_text`,
+  paragraphs, bold, lists and headings kept, no HTML) when the posting is read, so it is still
+  there when the posting is gone: for comparisons, for a recruiter's question, before an
+  interview.
 - **Shows postings in one table, ten at a time** — `Tab | Posting | Rate | Match | Pros | Cons |
   Comments`. Every posting in the batch is open in the browser; the Tab column is the tab number.
   Pros and Cons are covered and missing requirements, not opinions. Comments carry your earlier
   decisions and Claude's suggestion.
 - **Catches repeats and closed postings** — the same job often comes back through another board
   or agency. CREK compares URLs, reference numbers, the boards' own posting numbers (nofluffjobs
-  gives every city of a posting its own URL, but one reference) and application-form ids; a proven repeat is
-  recorded as a duplicate, a likely repeat of something you applied to is listed under the table,
-  a weaker suspicion is noted in Comments. Postings are checked for "no longer accepting
+  gives every city of a posting its own URL, but one reference), application-form ids and the
+  postings' texts; a proven repeat is recorded as a duplicate, a likely repeat of something you
+  applied to is listed under the table, a weaker suspicion — the same text from another agency
+  included — is noted in Comments for you to decide. The same URL with a clearly different text is a new
+  posting, an almost identical one the same posting after an edit. Postings are checked for "no longer accepting
   applications" when scanned and again right before a batch is shown.
-- **Tailors a CV per posting** — reorders and rephrases what your CV already says to fit the
-  posting. Each variant is a small Python script that renders HTML, printed to PDF.
+- **Builds a CV per posting** — anew every time, from the plugin's template and your master CV
+  only (never from a CV sent earlier: those are the archive), reordering and rephrasing what your
+  CV already says. A small Python script renders HTML, printed to PDF; before the PDF, before you
+  see it and right before the upload, a check makes sure no phrase you banned (`cv.rules`) is in
+  it and that it is the very PDF built for this posting from today's master CV.
 - **Fills application forms** — Ashby, Greenhouse, Traffit, Personio, eRecruiter, Pracuj.pl,
   LinkedIn and plain forms, each with its known traps written down. It copies data from your CV
   into the form; answers where tone matters are drafted for your approval first.
@@ -61,7 +74,8 @@ config check may warn about their permissions every time.
 | Node.js **>= 22.13** | the scripts (built-in `fetch`, `WebSocket`, `node:sqlite`) | always (>= 22 is enough without SQLite) |
 | `chrome-shared` plugin **>= 1.3.2** | the browser CREK reads boards and fills forms in (CDP port 9226, `[N]` tab numbers) | always — installed as a dependency |
 | Python 3 | builds CV variants (`assets/cv-template/build_cv.py`) | to tailor CVs |
-| `pdftotext` (poppler-utils) | reads the master CV | recommended — otherwise the CV is read in the browser |
+| `pdftotext` (poppler-utils) | reads the master CV and the text of a built CV | recommended — otherwise the CV is read in the browser |
+| LibreOffice (`soffice`) | exports the master CV to PDF from the `.doc` / `.docx` you edit (`cv.master_source`) | optional |
 | `pdftk` | removes the tab number from the PDF Title metadata | optional — a warning says when it is missing |
 | `mysql` / `mariadb` client | talks to a MySQL / MariaDB database | only for `db.backend: mysql` |
 | PHP >= 7.4 (8.x recommended) with `pdo_sqlite` or `pdo_mysql` (Debian/Ubuntu: `php-cli php-sqlite3`) | the optional web UI | only for the UI |
@@ -112,7 +126,9 @@ filters, reads the shortlisted postings, checks them against the database, score
 records them as `new`. It is real browsing, page by page, so it is not instant. Boards you are
 signed in to (LinkedIn, Indeed and the like) go to one agent of their own, which browses them like
 one person: one tab and one action at a time, scrolling with pauses of a few seconds — through as
-many result pages and postings as the scan needs, never several at once.
+many result pages and postings as the scan needs, never several at once. The scan works in
+windows of its own that open behind the window you are using, without taking the focus (*CREK's
+windows* below).
 
 **3. The table.** First a short summary of the scan: for every board, how many postings were
 viewed, how many passed the filter, how many were admitted after the analysis and how many scored
@@ -134,9 +150,10 @@ the boards scanned. The count says how many are left (`10 of 37`).
 application step; the other eight in this batch become `declined`. Nothing outside the batch
 changes.
 
-**5. Applying.** For each posting Claude checks the archive once more, picks or builds a CV
-variant, opens the form and fills the standard fields from your config. A new CV variant and any
-free-text answer (motivation, "in your own words") wait for your approval. The application counts
+**5. Applying.** For each posting Claude checks the archive once more, builds the CV for it
+from your master CV, opens the form in its work window (in the background, not over your batch)
+and fills the standard fields from your config. The CV and any free-text answer (motivation, "in
+your own words") wait for your approval — the answers shown with the posting and the whole form. The application counts
 as sent only when the page confirms it. Claude then reports what went where, with which CV and
 rate, and records it in the database.
 
@@ -193,6 +210,23 @@ managed with `crek:browsers`, decide what happens when a site pushes back:
 answers, one blank tab opens in the background and closes again, the mail tools answer. In a
 browser that runs your own everyday profile, Claude works in one tab of its own, never touches
 your tabs and never closes or restarts the browser.
+
+### CREK's windows
+
+In chrome-shared CREK keeps its work out of your way, in three kinds of windows:
+
+| Window | What is in it | Profile |
+|---|---|---|
+| **Presentation** | the batch of postings you are looking at, postings opened on request — nothing else; no agent opens, closes or navigates anything there | shared, signed in |
+| **Work** (one) | every application form, with a login or without, the boards behind your login during a scan, CV previews, the scripts' own short-lived tabs; agents working in parallel add tabs here, none opens a window of its own; a form left for you to finish stays here with its tab number | shared, signed in |
+| **Scan** (one per scan) | the boards without a login while a scan runs; closed at the end of the scan | an isolated context of its own (cookie consent clicked there does not go into your profile) |
+
+The work and scan windows open **behind the window you are working in** and never take the
+focus; tabs open in them in the background. The work window's first tab ("CREK work window") and
+a scan's first tab ("CREK Anchor") hold the window open — leave them. This relies on chrome-shared's
+tab-numbering extension (`assets/crek-window.mjs`); without it, tabs still reach the work window,
+but by bringing it to the front. A fallback browser with your own profile gets one background tab
+in the window you used last, no window of CREK's own.
 
 ## Job boards and using CREK outside Poland
 
@@ -346,6 +380,12 @@ The web UI is optional and works on top of either database:
 
 Details: `assets/crek-php/README.md` and `skills/apply/references/database.md`.
 
+**Updating to 1.13:** the pipeline gets a column for the postings' own text, `posting_text`. Run
+`node assets/crek-db.mjs --config crek.config.json init` once (SQLite, MySQL — safe to repeat);
+for the web app, add the column with the ALTER in `assets/crek-php/README.md`, then deploy the new
+`api.php`. Until then everything works as before, only the copies are not stored. `jobs:list` and
+`jobs:get` never print the column unless asked (`--fields …,posting_text`, `jobs:posting ID`).
+
 ## Configuration
 
 Everything personal lives in `crek.config.json`, created by the first-run interview; everything
@@ -356,11 +396,33 @@ scans and applications run it before they start. Fields added in later versions 
 older config keeps working, and the check mentions what is new. You can edit the config yourself
 or ask Claude to.
 
+**Upgrades.** The config records the CREK version it was last brought up to (`crek_version`).
+After a plugin update the check lists every step of the versions in between from
+`assets/migrations.json` — fields to change, settings to decide, the database and the server, one-time
+proposals — marked done or still to do; Claude goes through them with you and then sets the
+version (`crek-config-check.mjs --mark-migrated`). What you defer does not block anything.
+
+**Changed in 1.13** — the check says so and what to write instead:
+
+- `cv.build_template` is gone: every CV is built from the plugin's template and the master CV.
+  New in `cv`: `language` (the CVs' language: a code, `posting` or `ask`; English when not set),
+  `master_source` (the `.doc` / `.docx` you edit; CREK warns when it is newer than the PDF and
+  exports it), `photo`, and `rules` items that may carry exact phrases to ban (`{"rule": "…",
+  "forbid": ["…"]}`).
+- `pipeline.silence_means` is replaced by `pipeline.silence_after_days` (21 by default) and
+  `pipeline.silence_status` (`rejected`, `closed` or `keep`): what an application with no contact
+  from the other side becomes, checked at reviews (`assets/crek-silence.mjs`).
+- New in `criteria`: `title_filter` (dropping by title, with an off switch), `seniority` (a target
+  level, off unless enabled), `penalty_phrases` (phrases that pull a score down, each by its own
+  points).
+
 **The model of CREK's agents.** A scan starts its agents — the ones that collect postings on the
-boards, the one on the boards you are signed in to, the ones that deep-read and score — as
-CREK's own agent types (`crek:collector`, `crek:login-board`, `crek:assessor`, in `agents/`), on
-the model in `agents.model` of the config; `agents.roles` sets one role differently. Not set: the
-newest Sonnet (`sonnet`). The main session stays on the model you picked.
+boards, the one on the boards you are signed in to, the ones that deep-read and score, and the
+cheap one that tells whether a likely repeat is the posting already in the pipeline — as CREK's
+own agent types (`crek:collector`, `crek:login-board`, `crek:assessor`, `crek:comparer`, in
+`agents/`), on the model in `agents.model` of the config; `agents.roles` sets one role
+differently. Not set: the newest Sonnet (`sonnet`) — the comparer runs on `haiku` unless
+`agents.roles.comparer` says otherwise. The main session stays on the model you picked.
 
 - An alias — `sonnet`, `opus`, `haiku`, `fable` — follows the newest version of that family on
   your provider (on Bedrock, Vertex or Foundry it can be an older one), and when the main session

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { boardList, parseCounts, summarize, renderSummary } from '../assets/crek-scan-summary.mjs';
+import { boardList, parseCounts, summarize, renderSummary, readCountsText, boardLabelKey } from '../assets/crek-scan-summary.mjs';
 import { translator } from '../assets/crek-i18n.mjs';
 import { openDb } from '../assets/crek-db.mjs';
 
@@ -132,4 +132,43 @@ test('CLI: reads the admitted rows from the pipeline and prints the table', { sk
   assert.deepEqual(JSON.parse(j.stdout).total, { viewed: 1, collected: 1, admitted: 1, top: 1 });
   const bad = spawnSync(process.execPath, [SCRIPT, '--config', join(dir, 'crek.config.json')], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
+});
+
+test('1.13: one JSON line per agent, a line of report text around one, a broken line warned about', () => {
+  const text = [
+    '{"crek_scan_counts": [{"board": "justjoin", "viewed": 10, "collected": 2}]}',
+    'Done with the boards. {"crek_scan_counts": [{"board": "linkedin", "viewed": 5, "collected": 1}]} — see above',
+    '```json',
+    '{"crek_scan_counts": [{"board": "nofluffjobs", "viewed": 3, "collected": 1}',
+    '```',
+  ].join('\n');
+  const { data, warnings } = readCountsText(text);
+  const flat = parseCounts(data, warnings);
+  assert.deepEqual(flat.map((c) => c.board), ['justjoin', 'linkedin']);
+  assert.ok(warnings.some((w) => /line 4 is not valid JSON/.test(w)));
+});
+
+test('1.13: one bad entry is a warning, the rest is counted', () => {
+  const warnings = [];
+  const flat = parseCounts([{ crek_scan_counts: [{ board: 'justjoin', viewed: 4, collected: 1 }, { board: 'x', viewed: 'many', collected: 1 }, { viewed: 1, collected: 0 }] }], warnings);
+  assert.deepEqual(flat.map((c) => c.board), ['justjoin']);
+  assert.equal(warnings.length, 2);
+  assert.ok(warnings.every((w) => /skipped$/.test(w)));
+});
+
+test('1.13: a board written by name with other case or punctuation still finds its key', () => {
+  assert.equal(boardLabelKey('JustJoin.it'), 'justjoin');
+  assert.equal(boardLabelKey('nofluffjobs.com'), 'nofluffjobs');
+  const s = summarize({ boards: BOARDS, counts: parseCounts([{ board: 'JustJoin.IT', viewed: 2, collected: 1 }, { board: 'No Fluff Jobs', viewed: 3, collected: 0 }, { board: 'eu-remote-jobs', viewed: 1, collected: 1 }]) });
+  assert.deepEqual(s.rows.map((r) => r.key).sort(), ['euremotejobs', 'justjoin', 'nofluffjobs']);
+  assert.deepEqual(s.warnings, []);
+});
+
+test('1.13 CLI: many ids are read with one list (no request per row); lines on stdin', { skip: !hasSqlite && 'needs node:sqlite' }, () => {
+  const many = [...ids, ...Array.from({ length: 12 }, (_, i) => 90000 + i)];
+  const input = '{"crek_scan_counts": [{"board": "justjoin", "viewed": 64, "collected": 11}]}\n{"crek_scan_counts": [{"board": "LinkedIn", "viewed": 25, "collected": 4}]}\n';
+  const r = spawnSync(process.execPath, [SCRIPT, '--config', join(dir, 'crek.config.json'), '--counts', '-', '--ids', many.join(','), '--json'], { encoding: 'utf8', input });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).total, { viewed: 89, collected: 15, admitted: 2, top: 1 });
+  assert.match(r.stderr, /#90000: no such row/);
 });

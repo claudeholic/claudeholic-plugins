@@ -4,7 +4,15 @@
  * crek-config-check — check crek.config.json: hand-written checks of the fields that matter, following
  * the bundled schema (crek.schema.json documents every field; this is not a full schema validator).
  *
- *   node crek-config-check.mjs [path/to/crek.config.json] [--boards]
+ *   node crek-config-check.mjs [path/to/crek.config.json] [--boards] [--json] [--mark-migrated]
+ *
+ * Upgrades (1.13): the config's crek_version says which CREK version it was last brought up to
+ * (none — before 1.13.0). When the plugin is newer, the report ends with the steps of every
+ * version in between from assets/migrations.json (crek-migrations.mjs), each done / todo / check /
+ * n/a; --json prints the whole report, the steps with what to do in EN and PL. --mark-migrated
+ * sets crek_version to the plugin's version (the smallest change to the file) once the user has
+ * gone through them, after a backup; --backup only backs up — the config, and a sqlite database
+ * file, into <config dir>/tmp/crek-backups/ (0600), the paths printed. Nothing else is written.
  *
  * --boards prints the effective board list as JSON instead of the check report: the plugin
  * defaults from boards.json with boards.override applied, plus boards.extra, minus
@@ -23,17 +31,23 @@
  * Fields added in later versions are optional: a config written for an older version gets notes
  * or warnings about them, never errors.
  */
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { browserProblems } from './crek-browsers.mjs';
 import { agentProblems } from './crek-agents.mjs';
+import { cvRulesProblems } from './crek-cv-check.mjs';
+import { cvMasterProblems } from './crek-cv-master.mjs';
+import { upgradePlan, pluginVersion, withVersion, backup, sqliteHasPosting } from './crek-migrations.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const boardsMode = args.includes('--boards');
+const jsonMode = args.includes('--json');
+const markMigrated = args.includes('--mark-migrated');
+const backupMode = args.includes('--backup');
 const configPath = resolve(args.find((a) => !a.startsWith('--')) ?? 'crek.config.json');
 
 if (!existsSync(configPath)) {
@@ -54,6 +68,26 @@ if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
   process.exit(1);
 }
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
+
+if (backupMode && !markMigrated) {
+  // Before an upgrade changes anything: the config (and a sqlite file) under <config dir>/tmp/crek-backups/.
+  for (const p of backup(configPath, cfg)) console.log(`backup: ${p}`);
+  process.exit(0);
+}
+if (markMigrated) {
+  // The one write: crek_version = the plugin's version, once the upgrade steps are gone through —
+  // after a backup of the config as it is.
+  const version = pluginVersion();
+  const before = readFileSync(configPath, 'utf8');
+  const after = withVersion(before, version);
+  JSON.parse(after);
+  if (after !== before) {
+    for (const p of backup(configPath, cfg)) console.log(`backup: ${p}`);
+    writeFileSync(configPath, after);
+  }
+  console.log(`crek_version set to ${version} in ${configPath}`);
+  process.exit(0);
+}
 
 const errors = [];
 const warnings = [];
@@ -172,6 +206,7 @@ if (!blockers) {
 // ---------------------------------------------------------------- CV and inventory
 
 const cv = obj(cfg.cv) ?? {};
+let inventoryCurrent = null; // for the upgrade steps: is profile_inventory built from cv.master?
 if (!cv.master) {
   errors.push('missing cv.master — scoring compares postings against the master CV, so without it there is nothing to compare');
 } else if (!existsSync(resolve(dirname(configPath), cv.master))) {
@@ -191,6 +226,7 @@ if (!cv.master) {
     if (inv.source_sha256 && inv.source_sha256 !== sha) {
       warnings.push('profile_inventory was built from a different CV than cv.master — run crek:profile');
     }
+    inventoryCurrent = inv.source_sha256 ? inv.source_sha256 === sha : null;
     if (!cv.master_sha256 && !inv.source_sha256) {
       notes.push('neither cv.master_sha256 nor profile_inventory.source_sha256 is set — a changed CV will not be noticed; crek:profile writes both');
     }
@@ -201,13 +237,110 @@ if (!cv.master) {
 }
 if (!cv.dir) warnings.push('missing cv.dir — no home for per-application CV directories (optional, but every tailored CV needs one)');
 
+// Fields of cv (1.13): the schema has additionalProperties false. build_template is reported by
+// cvRulesProblems (removed in 1.13), so it is not "unknown" here.
+const CV_FIELDS = ['master', 'master_sha256', 'master_source', 'language', 'photo', 'dir', 'public_url', 'rules', 'build_template'];
+for (const k of Object.keys(cv)) {
+  if (!CV_FIELDS.includes(k)) warnings.push(`cv.${k} is not a field of the format (crek.schema.json) — move it into a note elsewhere or remove it`);
+}
+if (cv.language !== undefined) {
+  if (typeof cv.language !== 'string' || !/^(posting|ask|[a-z]{2,3}([-_][A-Za-z]{2,4})?)$/.test(cv.language)) {
+    errors.push(`cv.language is ${JSON.stringify(cv.language)} — expected a language code ("en", "pl", …), "posting" or "ask"`);
+  }
+} else {
+  notes.push('cv.language is not set — every CV is built in English (set "en", another code, "posting" or "ask")');
+}
+if (cv.photo !== undefined && (typeof cv.photo !== 'string' || !existsSync(resolve(dirname(configPath), cv.photo)))) {
+  warnings.push(`cv.photo points at ${JSON.stringify(cv.photo)}, which does not exist — CVs are built without a photo`);
+}
+{
+  // cv.rules (bans checked before every PDF and upload) and the removed build_template: crek-cv-check.mjs.
+  const p = cvRulesProblems(cfg);
+  errors.push(...p.errors);
+  warnings.push(...p.warnings);
+  notes.push(...p.notes);
+}
+{
+  // cv.master_source (the file the candidate edits) against cv.master: crek-cv-master.mjs.
+  const p = cvMasterProblems(cfg, dirname(configPath), configPath);
+  errors.push(...p.errors);
+  warnings.push(...p.warnings);
+  notes.push(...p.notes);
+}
+
+// ---------------------------------------------------------------- scoring options (1.13)
+
+const crit = obj(cfg.criteria) ?? {};
+const strList = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim());
+if (crit.title_filter !== undefined) {
+  const tf = obj(crit.title_filter);
+  if (!tf) errors.push('criteria.title_filter must be an object {enabled, require_any, reject_any, include_avoid_families}');
+  else {
+    for (const k of Object.keys(tf)) {
+      if (!['enabled', 'require_any', 'reject_any', 'include_avoid_families'].includes(k)) errors.push(`criteria.title_filter.${k} is not a known field — expected enabled, require_any, reject_any, include_avoid_families`);
+    }
+    for (const k of ['enabled', 'include_avoid_families']) if (tf[k] !== undefined && typeof tf[k] !== 'boolean') errors.push(`criteria.title_filter.${k} must be true or false`);
+    for (const k of ['require_any', 'reject_any']) if (tf[k] !== undefined && !strList(tf[k])) errors.push(`criteria.title_filter.${k} must be a list of non-empty phrases`);
+  }
+} else {
+  notes.push('criteria.title_filter is not set — titles of role families in criteria.soft.role_families.avoid are dropped before the deep read (set {"enabled": false} to read every posting of the result lists)');
+}
+const LEVELS = ['intern', 'junior', 'mid', 'senior', 'lead', 'principal', 'head'];
+if (crit.seniority !== undefined) {
+  const sn = obj(crit.seniority);
+  if (!sn || typeof sn.enabled !== 'boolean') errors.push('criteria.seniority must be an object with enabled: true or false (and target: levels)');
+  else {
+    for (const k of Object.keys(sn)) if (!['enabled', 'target'].includes(k)) errors.push(`criteria.seniority.${k} is not a known field — expected enabled, target`);
+    if (sn.target !== undefined && (!Array.isArray(sn.target) || sn.target.some((x) => !LEVELS.includes(x)))) {
+      errors.push(`criteria.seniority.target must list levels from: ${LEVELS.join(', ')}`);
+    }
+    if (sn.enabled && !(sn.target ?? []).length) warnings.push('criteria.seniority is enabled without target levels — nothing to compare a posting\'s level with');
+  }
+}
+if (crit.penalty_phrases !== undefined) {
+  if (!Array.isArray(crit.penalty_phrases)) errors.push('criteria.penalty_phrases must be a list of {phrase, penalty}');
+  else {
+    for (const [i, x] of crit.penalty_phrases.entries()) {
+      if (!obj(x) || typeof x.phrase !== 'string' || !x.phrase.trim()) { errors.push(`criteria.penalty_phrases[${i}] needs a phrase`); continue; }
+      if (!Number.isInteger(x.penalty) || x.penalty < 1 || x.penalty > 9) errors.push(`criteria.penalty_phrases[${i}] ("${x.phrase}"): penalty must be a whole number of points, 1–9`);
+      for (const k of Object.keys(x)) if (!['phrase', 'penalty', 'note'].includes(k)) errors.push(`criteria.penalty_phrases[${i}].${k} is not a known field — expected phrase, penalty, note`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- pipeline habits
+
+const pipeline = obj(cfg.pipeline);
+if (cfg.pipeline !== undefined && !pipeline) errors.push('pipeline must be an object');
+if (pipeline) {
+  const PIPELINE_FIELDS = ['silence_after_days', 'silence_status', 'follow_ups', 'after_closing_a_thread', 'silence_means'];
+  for (const k of Object.keys(pipeline)) if (!PIPELINE_FIELDS.includes(k)) warnings.push(`pipeline.${k} is not a field of the format (crek.schema.json)`);
+  if (pipeline.silence_means !== undefined) {
+    const hint = pipeline.silence_means === 'pending'
+      ? '"silence_status": "keep"'
+      : '"silence_after_days": 21 and "silence_status": "rejected" (a silent rejection, counted like any other) or "closed" (nobody\'s no)';
+    warnings.push(`pipeline.silence_means was replaced in 1.13 by pipeline.silence_after_days and pipeline.silence_status — set ${hint}, then delete silence_means`);
+  }
+  if (pipeline.silence_after_days !== undefined && (!Number.isInteger(pipeline.silence_after_days) || pipeline.silence_after_days < 1)) {
+    errors.push('pipeline.silence_after_days must be a whole number of days, at least 1');
+  }
+  if (pipeline.silence_status !== undefined && !['rejected', 'closed', 'keep'].includes(pipeline.silence_status)) {
+    errors.push(`pipeline.silence_status is ${JSON.stringify(pipeline.silence_status)} — expected rejected, closed or keep`);
+  }
+  if (pipeline.follow_ups !== undefined && !['never', 'ask', 'suggest'].includes(pipeline.follow_ups)) errors.push(`pipeline.follow_ups is ${JSON.stringify(pipeline.follow_ups)} — expected never, ask or suggest`);
+  if (pipeline.after_closing_a_thread !== undefined && !['scan', 'summarise', 'ask'].includes(pipeline.after_closing_a_thread)) errors.push(`pipeline.after_closing_a_thread is ${JSON.stringify(pipeline.after_closing_a_thread)} — expected scan, summarise or ask`);
+}
+if (!pipeline || (pipeline.silence_status === undefined && pipeline.silence_means === undefined)) {
+  notes.push('pipeline.silence_status is not set — a silent application keeps its status and is only listed after 21 days (set silence_after_days and silence_status: rejected, closed or keep)');
+}
+
 // ---------------------------------------------------------------- boards
 
 // The plugin ships the default list (boards.json); the config only adjusts it. The old form — a
 // plain array that was the whole list — still works, but it freezes the list: boards added to the
 // plugin later never reach that user. Hence the migration warning.
 const BOARD_REGIONS = ['pl', 'global', 'freelance', 'ats-search'];
-const BOARD_FIELDS = ['name', 'url', 'region', 'notes', 'listing'];
+const BOARD_FIELDS = ['name', 'url', 'region', 'notes', 'listing', 'posting'];
 // How far a scan goes on a board (boards.json `listing.stop_rule`, job-scan *How far to go on each board*).
 const STOP_RULES = ['time_filter', 'date_order', 'date_order_unverified', 'low_quality'];
 function checkListing(at, listing) {
@@ -336,6 +469,14 @@ try {
       warnings.push(`git tracks ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ` and ${hits.length - 3} more` : ''} — `
         + 'personal data and passwords do not belong in a repository: git rm --cached them and add them to .gitignore');
     }
+    // CREK's working directories (1.13): copies of the config with its passwords, copies of
+    // postings, CVs prepared for upload. 0600 files do not stop `git add .`: they must be ignored.
+    const work = [['tmp/crek-backups', 'copies of the config, passwords included'], ['tmp/crek-postings', 'copies of postings'], ['crek-upload', 'CVs prepared for upload']]
+      .filter(([d]) => existsSync(join(dir, d)))
+      .filter(([d]) => spawnSync('git', ['-C', dir, 'check-ignore', '-q', `${d}/x`], { encoding: 'utf8' }).status !== 0);
+    if (work.length) {
+      warnings.push(`git would pick up ${work.map(([d, what]) => `${d}/ (${what})`).join(', ')} — add ${work.map(([d]) => `${d}/`).join(', ')} to .gitignore`);
+    }
   }
 }
 
@@ -399,9 +540,33 @@ if (!cfg.rate_policy) {
   notes.push('no rate_policy — forms asking for expected pay will need a decision every time');
 }
 
+// ---------------------------------------------------------------- upgrade steps (1.13)
+
+if (cfg.crek_version !== undefined && (typeof cfg.crek_version !== 'string' || !/^\d+\.\d+\.\d+$/.test(cfg.crek_version))) {
+  errors.push(`crek_version is ${JSON.stringify(cfg.crek_version)} — expected a version such as "1.13.0" (set it with --mark-migrated)`);
+}
+let upgrade = null;
+try {
+  upgrade = upgradePlan(cfg, { inventoryCurrent, dbHasPosting: backend === 'sqlite' ? sqliteHasPosting(configPath, cfg) : null });
+} catch (err) {
+  warnings.push(`assets/migrations.json cannot be read (${err.message}) — the upgrade steps are not listed`);
+}
+const open = upgrade ? upgrade.steps.filter((x) => ['todo', 'check'].includes(x.status)) : [];
+if (upgrade?.pending) {
+  warnings.push(`this config is for ${upgrade.config_version ? `crek ${upgrade.config_version}` : 'a crek older than 1.13.0 (no crek_version)'}; the plugin is ${upgrade.plugin_version}`
+    + ` — ${open.length} upgrade step(s) to go through with the user (listed below, --json for what to do), then: node crek-config-check.mjs ${configPath} --mark-migrated`);
+} else if (upgrade?.newer_config) {
+  warnings.push(`crek_version ${upgrade.config_version} is newer than this plugin (${upgrade.plugin_version}) — update the plugin`);
+}
+
 // ---------------------------------------------------------------- report
 
 const schemaPath = join(HERE, 'crek.schema.json');
+if (jsonMode) {
+  const out = `${JSON.stringify({ config: configPath, errors, warnings, notes, upgrade }, null, 1)}\n`;
+  await new Promise((ok) => process.stdout.write(out, ok));
+  process.exit(errors.length ? 1 : 0);
+}
 console.log(`crek-config-check — ${configPath}`);
 console.log(`schema: ${existsSync(schemaPath) ? schemaPath : '(bundled schema not found)'}\n`);
 
@@ -410,6 +575,18 @@ for (const w of warnings) console.log(`  WARNING  ${w}`);
 for (const n of notes) console.log(`  note     ${n}`);
 
 if (!errors.length && !warnings.length && !notes.length) console.log('  OK — nothing to report');
+
+if (upgrade?.pending && upgrade.steps.length) {
+  // The plugin's rule (crek-i18n resolveLang): no value — Polish; Polish named — Polish; anything else — English.
+  const pres = String(cfg.presentation?.language ?? '').trim();
+  const lang = !pres || /^(pl|polish|polski)/i.test(pres) ? 'pl' : 'en';
+  console.log(`\nUpgrade ${upgrade.config_version ?? '(before 1.13.0)'} → ${upgrade.plugin_version} — assets/migrations.json:`);
+  for (const st of upgrade.steps) {
+    const tag = `[${st.status}]`.padEnd(8);
+    console.log(`  ${tag} ${st.version} ${st.kind.padEnd(8)} ${st.required ? 'required' : 'optional'}  ${st.id} — ${st.title[lang] ?? st.title.en}`);
+    if (['todo', 'check'].includes(st.status) && st.command) console.log(`             ${st.command}`);
+  }
+}
 
 console.log(`\n${errors.length} error(s), ${warnings.length} warning(s)`);
 process.exitCode = errors.length ? 1 : 0;

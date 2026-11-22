@@ -9,7 +9,8 @@
 --   applied    – application submitted
 --   interview  – any live conversation scheduled or done
 --   offer      – offer received
---   rejected   – employer said no
+--   rejected   – employer said no (also a silent rejection: pipeline.silence_status = rejected,
+--                notes: date + note.silent_rejection)
 --   declined   – we said no to this posting (record the reason in notes); about the posting
 --                only, never a mark against the company
 --   skipped    – set aside without review: no decision by the candidate (notes: date +
@@ -62,10 +63,24 @@ CREATE TABLE IF NOT EXISTS jobs (
   meetings MEDIUMTEXT DEFAULT NULL,           -- dated meeting list
   found_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  posting_text MEDIUMTEXT DEFAULT NULL,       -- the posting's own text 1:1, CREK posting text (paragraphs,
+                                              -- **bold**, *italic*, lists, ## headings; no HTML), see
+                                              -- database.md; description = summary + analysis
   PRIMARY KEY (id),
   KEY duplicate_of_id (duplicate_of_id),
   CONSTRAINT jobs_ibfk_1 FOREIGN KEY (duplicate_of_id) REFERENCES jobs (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- crek 1.13: a jobs table from an older crek gets posting_text here (ADD COLUMN IF NOT EXISTS is
+-- MariaDB-only, so the check goes through information_schema). Added last: ALTER ... INSTANT on
+-- MySQL >= 8.0.12 / MariaDB >= 10.3, no table rebuild. Safe to repeat.
+SET @crek_add_posting = (SELECT IF(COUNT(*) = 0,
+  'ALTER TABLE jobs ADD COLUMN posting_text MEDIUMTEXT DEFAULT NULL',
+  'DO 0') FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jobs' AND COLUMN_NAME = 'posting_text');
+PREPARE crek_stmt FROM @crek_add_posting;
+EXECUTE crek_stmt;
+DEALLOCATE PREPARE crek_stmt;
 
 CREATE TABLE IF NOT EXISTS contacts (
   id INT NOT NULL AUTO_INCREMENT,
@@ -102,9 +117,14 @@ CREATE TABLE IF NOT EXISTS job_contacts (
 -- POST and PUT bodies must be sent as Content-Type: application/json (anything else is refused).
 -- status, where given, must be one of the vocabulary above: anything else -> 400 with the list.
 --
--- GET    api.php?route=jobs[&status=...][&search=...]  -> [job rows + contact_ids/contact_names]
+-- GET    api.php?route=jobs[&status=...][&search=...][&in_posting=1][&with=posting_text]
+--                                     -> [job rows + contact_ids/contact_names]; search looks in
+--                                     title, hiring_company, agency, technologies, description,
+--                                     notes, source_url and apply_url (in_posting=1: posting_text
+--                                     too); posting_text only with with=posting_text
 -- GET    api.php?route=jobs/{id}      -> one job row (+ contact_ids/contact_names), 404 if none
---                                     (crek >= 1.9; older servers answer 404 for every id)
+--                                     (crek >= 1.9; older servers answer 404 for every id);
+--                                     posting_text included
 -- POST   api.php?route=jobs           body: any subset of job fields (+ contact_ids: [int])
 --                                     -> {"id": n}; 400 when no field is given
 -- PUT    api.php?route=jobs/{id}      body: fields to update; contact_ids replaces all links
@@ -122,7 +142,14 @@ CREATE TABLE IF NOT EXISTS job_contacts (
 --                                     -> {"id": n}; 400 without name / company_name
 -- PUT    api.php?route=contacts/{id}  full-row update -> {"ok": true}, 404 if none
 -- DELETE api.php?route=contacts/{id}  -> {"ok": true}, 404 if none
--- GET    api.php?route=stats          -> {total, by_status, by_source, avg_match, contacts_count}
+-- GET    api.php?route=stats          -> {total, by_status, by_source, avg_match, contacts_count,
+--                                     features: ["append", "search_urls", "search_posting",
+--                                     "posting_text"], posting_text: {column, rows_with_text}}
+--                                     (features from crek 1.13; a server without them gets no
+--                                     posting_text from crek-db.mjs, which also searches itself)
+-- posting_text (POST/PUT): CREK posting text, at most 100000 characters (longer is cut with a mark),
+--                                     text that looks like HTML -> 400; not an append field;
+--                                     a database without the column -> 409 with the ALTER to run
 -- Errors: {"error": "<message>"} with a 4xx/5xx status; database errors are logged on the server,
 -- not returned.
 --

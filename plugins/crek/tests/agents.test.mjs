@@ -45,7 +45,7 @@ test('the plugin ships one agent file per role, with a valid frontmatter and an 
     assert.equal(front.name, r.name, `${r.file}: name`);
     assert.doesNotMatch(front.name, /:/, 'a name never holds ":" (reserved for the plugin prefix)');
     assert.ok(JSON.parse(front.description).length > 40, `${r.file}: description`);
-    assert.equal(front.model, DEFAULT_MODEL, `${r.file}: the default model`);
+    assert.equal(front.model, r.default ?? DEFAULT_MODEL, `${r.file}: the default model`);
     assert.equal(front.disallowedTools, 'Agent', `${r.file}: agents start no agents of their own`);
     for (const ignored of ['hooks', 'mcpServers', 'permissionMode', 'initialPrompt']) {
       assert.equal(front[ignored], undefined, `${r.file}: ${ignored} is ignored in plugin agents`);
@@ -68,8 +68,10 @@ test('the skills name no model: the model comes from the config', () => {
 test('no agents block: every role on the plugin agent type with the default alias', () => {
   const plan = agentPlan({});
   for (const [role, r] of Object.entries(ROLES)) {
-    assert.deepEqual(plan[role], { subagent_type: `crek:${r.name}`, model: DEFAULT_MODEL, configured: DEFAULT_MODEL, from: 'default' });
+    const m = r.default ?? DEFAULT_MODEL;
+    assert.deepEqual(plan[role], { subagent_type: `crek:${r.name}`, model: m, configured: m, from: 'default' });
   }
+  assert.equal(ROLES.comparer.default, 'haiku');
   assert.equal(DEFAULT_MODEL, 'sonnet');
   const { errors, notes } = agentProblems({});
   assert.deepEqual(errors, []);

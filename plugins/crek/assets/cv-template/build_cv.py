@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""CV variant template — copy this directory per job/variant, replace placeholder data.
+"""CV template — copy THIS file (from the plugin) into a new directory per application, fill in the data.
+
+Where the content comes from: only the master CV (cv.master in crek.config.json) and the skill
+inventory built from it (profile_inventory), within cv.rules. Never copy a build_cv.py, a sentence
+or a directory from another application's directory under cv.dir: those directories are the
+archive of what was sent, written against an older master CV and older rules, never a starting
+point. A new application — even to the same employer — is a new directory, built anew.
 
 Pattern: all content lives in the Python data structures below; the script renders a single
-self-contained HTML file; convert it to PDF through the browser chrome-shared keeps running:
+self-contained HTML file; convert it to PDF through the browser chrome-shared keeps running, with
+the content gate and the stamp (crek-build.json next to the PDF, which the upload check requires):
 
-    python3 build_cv.py && node "${CLAUDE_PLUGIN_ROOT}/assets/html-to-pdf.mjs" First_Last_CV.html
+    python3 build_cv.py && node "${CLAUDE_PLUGIN_ROOT}/assets/html-to-pdf.mjs" First_Last_CV.html \
+        --config /path/to/crek.config.json --job <job id>
 
-Fallback without chrome-shared (the binary name varies: google-chrome, chromium, ... — use the
-one stored in crek.config.json browser.pdf_command):
-
-    $PDF_COMMAND --headless --disable-gpu --no-pdf-header-footer \
-        --print-to-pdf=First_Last_CV.pdf First_Last_CV.html
+Without chrome-shared the same command prints through browser.pdf_command (headless), after the
+same check and with the same stamp. Never call the browser binary by hand for a CV: a PDF printed
+outside html-to-pdf.mjs has no stamp, and crek-cv-check.mjs --upload refuses it.
 
 Every string below is inserted into the HTML AS IS — it is HTML, not plain text (that is how
 &bull;, <b> and line breaks work). Write it yourself from the candidate's real data; never paste
@@ -24,16 +30,23 @@ or in the HTML <title> — the employer sees both, and a tailored name reveals t
 was written for their posting.
 
 Market conventions:
-- EU/PL: photo + GDPR footer, @page size A4 (set PHOTO = True, GDPR_FOOTER = True)
+- EU/PL: photo + GDPR footer, @page size A4 (set PHOTO = True, GDPR_FOOTER = True).
+  The photo is foto.jpeg in this directory: copy it from cv.photo in crek.config.json when the
+  candidate has one (no cv.photo → PHOTO = False).
 - US: no photo, no GDPR footer, @page size Letter
 
 Honesty: only real skills, employers and dates. Tailor by REORDERING and REPHRASING,
-never by inventing.
+never by inventing. Every item of cv.rules holds; its "forbid" phrases are checked mechanically
+(html-to-pdf --config refuses to print a CV containing one), its prose by the review of the text.
 """
 import base64
 import pathlib
 
 HERE = pathlib.Path(__file__).parent
+
+# Where this CV started from — always the plugin template (recorded as "base" in crek-build.json).
+# Never another application's directory.
+BASE = "plugin-template"
 
 # ------------- variant switches -------------
 PHOTO = True            # False for US-style

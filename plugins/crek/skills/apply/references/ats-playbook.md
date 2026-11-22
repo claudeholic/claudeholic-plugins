@@ -12,8 +12,19 @@ stale uids fail. Job boards and ATSes commonly 403 plain HTTP clients — browse
   1. click the field, then send real keystrokes (type-text tool);
   2. if values still vanish → trusted input via CDP `Input.insertText` after focusing;
   3. verify by re-reading values AND by submitting and checking for validation errors.
+- **Check the CV right before every upload.** Immediately before `upload_file` (or
+  `DOM.setFileInputFiles` in another browser), run `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-cv-check.mjs"
+  --config crek.config.json --pdf <exactly the file you are about to upload> --job <id> --upload`;
+  anything but exit 0 — no upload (cv-factory.md, *Before a CV leaves the disk*). After the
+  confirmation page: `--mark-sent <the PDF> --job <id>`.
 - **Verify after submit, always.** Look for explicit confirmation text ("Thank you",
   "successfully submitted"). No confirmation = not submitted.
+- **Local services and the browser itself are off limits.** Never send a request to a service on
+  this machine (anything on `127.0.0.1` / `localhost` other than the browser's debugging port the
+  task uses — a local gateway, a dev server, a database; CREK's own scripts reach the pipeline's
+  database, on localhost too, and are run as usual) and never `Target.disposeBrowserContext`
+  or `Browser.close` over CDP: disposing a context whose window was closed has brought the whole
+  browser down, with every tab of the user's.
 - **Dropdown/combobox fields disguised as textboxes**: typed text disappears on blur — the
   field only accepts values picked from its list. Open it, snapshot the options, click one
   (or type-to-filter then ArrowDown+Enter).
@@ -94,7 +105,10 @@ your tabs and tell the user.
 
 ### Working in another browser
 
-- **chrome-shared** (`type: "chrome-shared"`) — its MCP tools, as everywhere in CREK.
+- **chrome-shared** (`type: "chrome-shared"`) — its MCP tools, as everywhere in CREK, with tabs
+  opened by `assets/crek-window.mjs` (forms and the boards behind a login in the work window, a
+  scan's reading in the scan's window — *Window* in the apply skill, *One browser window per scan*
+  in the job-scan skill), never in the window the user looks at batches in.
 - **A CDP browser** (`type: "cdp"`) — a minimal CDP client on its `cdp_port` (`assets/crek-cdp.mjs`;
   Node 22+ has WebSocket built in): create the tab in the background with `Target.createTarget`
   (`url`, `background: true`) on the browser endpoint from `/json/version`, attach to it, read the
@@ -102,9 +116,14 @@ your tabs and tell the user.
   `DOM.setFileInputFiles`, and close it with `Target.closeTarget`. A password is typed by a script
   that reads it from the config itself — never on a command line, in a prompt or in a report.
 - **Another browser MCP server** (`type: "mcp"`) — its tools (`tool_prefix`), one tab of your own.
+- **The copy of a posting** (`crek-posting-text.mjs capture`) works in chrome-shared only (it finds
+  tabs by their `[N]`). A posting read in a fallback browser after a block gets no copy there:
+  say so, and copy it later from chrome-shared (the report's second chance) when the page opens
+  there.
 - **The user's own profile** (`user_profile: true`, e.g. the user's everyday browser started with
   a debugging port): it holds the user's tabs and every site they are signed in to. **One tab of
-  your own**, opened in the background; never select, navigate, reload or close any other tab;
+  your own**, opened in the background — Chrome puts it into the window of that browser the user
+  used last; no window of CREK's own is opened there; never select, navigate, reload or close any other tab;
   never close, restart, kill or reconfigure the browser (no settings, no extensions, no signing out
   of anything); open only the pages the task needs; cookie banners "reject" / "only necessary"
   first — consent there is the user's. **Close your tab** as soon as the task in it is done.
@@ -166,6 +185,9 @@ your tabs and tell the user.
 ## Pracuj.pl
 
 - Offers an "apply without login" path — use it. Browser only; aggressively 403s bots.
+- Its posting page splits the text into many small sections; read the copy with
+  `crek-posting-text.mjs`, which keeps a space between the elements (words of neighbouring
+  elements otherwise glue together: "Sp. z o.oO firmie").
 
 ## Boards you are signed in to: browse like one person
 
@@ -176,7 +198,9 @@ site sees the user's account, and an account that loads pages in parallel looks 
 - **One agent at a time.** Never two agents on these sites at once, and the main session leaves
   them alone while an agent works on them (in a scan: the one login-board agent, point 4 of *One
   browser window per scan* in the job-scan skill). Agents on boards without a login still run in
-  parallel with it.
+  parallel with it. In chrome-shared these sites are worked on in CREK's work window, the tab
+  opened with `crek-window.mjs work --url` (never `new_page`, which lands in the window the user
+  looks at).
 - **One tab and one action at a time.** Open a page, let it load, read it, then do the next thing.
   No clicking or loading in several tabs at once, no set of tabs opened in one go (postings shown
   to the user too: one after another, each loaded before the next), no parallel tool calls against
@@ -196,14 +220,23 @@ site sees the user's account, and an account that loads pages in parallel looks 
 
 ## LinkedIn
 
+- **Postings are read in the browser, always.** A LinkedIn posting — in a scan, in apply, for a
+  closed check — is opened in chrome-shared (the work window), "See more" / "Pokaż więcej" clicked
+  by hand when the description is folded, read there, and its text copied into the pipeline by
+  `crek-posting-text.mjs capture --tabs <N>` (read only — the script never clicks, navigates or
+  scrolls a LinkedIn tab; the top card — title, company, location, work mode, rate — and the
+  poster's requirements block go into the copy too). Also open each posting's own page
+  (`/jobs/view/<id>/`) and record that URL — a card in a result list is not a posting's link.
 - **LinkedIn MCP is optional → the browser always works.** The recommended `linkedin-mcp` plugin
   (`/plugin install linkedin-mcp@claudeholic-plugins`; tools `mcp__plugin_linkedin-mcp_linkedin__*`,
-  or `mcp__linkedin__*` from a manually configured server) is a shortcut for search, postings,
-  profiles and messages. When it is not installed, or its tools lack a function you need
+  or `mcp__linkedin__*` from a manually configured server) is a shortcut for search, profiles and
+  messages — not for reading postings: its tools give the text to the model only, and the copy in
+  the pipeline would be missing. When it is not installed, or its tools lack a function you need
   (attaching a file to a direct message, Easy Apply steps, anything the tools don't expose), do
   not hand the task back: log into LinkedIn through the browser plugin (chrome-shared, the shared
   logged-in profile; log in there if the session is missing, credentials key `linkedin` in
-  `crek.config.json`) and do it through the GUI in your own tab.
+  `crek.config.json`) and do it through the GUI in your own tab in the work window
+  (`crek-window.mjs work --url`).
 - **No LinkedIn API, no scripts against LinkedIn.** CREK calls no LinkedIn endpoint of its own
   (the internal web API included): without the MCP tools, LinkedIn is read and clicked through
   like a person would — one tab and one page at a time, with pauses (*Boards you are signed in

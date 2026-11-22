@@ -21,8 +21,9 @@
  * still reads the page.
  *
  * --tabs only READS the tabs (their text): no navigation, no clicks, no reload — the text is the
- * page as it was loaded. --urls opens ONE tab of its own, navigates it through the list with a
- * pause between postings and closes it at the end. Only http(s) URLs are opened; anything else is
+ * page as it was loaded. --urls opens ONE tab of its own (in the background, in CREK's work window,
+ * crek-window.mjs), navigates it through the list with a pause between postings and closes it at
+ * the end. Only http(s) URLs are opened; anything else is
  * reported as `unknown`. LinkedIn URLs are never opened by this script (LinkedIn treats scripted
  * page loads as automation): they come back `unknown`, to be checked through the linkedin-mcp
  * tools or by opening the page in the browser and reading it.
@@ -35,8 +36,9 @@ import { resolve } from 'node:path';
 import { resolveLang, translator } from './crek-i18n.mjs';
 import { judge, fmtTime } from './crek-closed-rules.mjs';
 import {
-  PORTS, findPort as findCdpPort, connect, listPages, openTab, closeTab, goto, sleep, isLinkedin,
+  PORTS, findPort as findCdpPort, connect, listPages, closeTab, goto, sleep, isLinkedin,
 } from './crek-cdp.mjs';
+import { openWorkTab } from './crek-window.mjs';
 
 // ---------------------------------------------------------------- options
 
@@ -46,8 +48,9 @@ function usage(msg) {
 
   --tabs N,N,...      check tabs already open, by the [N] prefix of their title (read only)
   --urls <file|->     JSON array of {"id", "url"} (or "source_url", or plain URL strings);
-                      checked in one tab of its own, closed at the end (LinkedIn URLs
-                      are not opened: unknown, check them through linkedin-mcp or by hand)
+                      checked in one tab of its own in CREK's work window, in the background,
+                      closed at the end (LinkedIn URLs are not opened: unknown, check them
+                      through linkedin-mcp or by hand)
   --delay <ms>        pause between postings in --urls mode (default 1500)
   --port <n>          Chrome debugging port (default: env CS_CHROME_PORT, 9226, 9227, 9222)
   --lang <code|name>  language of the human-readable output (default: env CREK_LANG, then
@@ -144,7 +147,7 @@ if (opt.tabs) {
       } else {
         try {
           if (!created) {
-            created = await openTab(port);
+            created = await openWorkTab(port); // in the background, in CREK's work window
             page = await connect(created.webSocketDebuggerUrl);
           }
           await goto(page, item.url);

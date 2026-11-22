@@ -296,3 +296,54 @@ test('api.php: whole numbers, YYYY-MM-DD dates, a status never cleared (as crek-
   const clear = await http('PUT', `/api.php?route=jobs/${id}`, { headers: h, body: { match_score: '', response_date: '2026-11-04' } });
   assert.equal(clear.status, 200, clear.text);
 });
+
+test('api.php: posting_text (crek 1.13) — features, left out of GET jobs unless with=, HTML 400, search by URL and in_posting', { skip }, async () => {
+  const st = await http('GET', '/api.php?route=stats', { headers: withToken() });
+  assert.deepEqual(st.json.features, ['append', 'search_urls', 'paging', 'flags', 'search_posting', 'posting_text']);
+  const json = (h = {}) => withToken({ 'Content-Type': 'application/json', ...h });
+  const add = await http('POST', '/api.php?route=jobs', { headers: json(), body: {
+    title: 'Cloud Developer', status: 'new', source_url: 'https://www.linkedin.com/jobs/view/4400000777/',
+    posting_text: '## Requirements\r\n- **Kafka** on bare metal  \n\n\n\nend' } });
+  assert.equal(add.status, 200, add.text);
+  const id = add.json.id;
+  const list = await http('GET', '/api.php?route=jobs', { headers: withToken() });
+  assert.equal('posting_text' in list.json.find((j) => j.id === id), false);
+  const withText = await http('GET', '/api.php?route=jobs&with=posting_text', { headers: withToken() });
+  assert.equal(withText.json.find((j) => j.id === id).posting_text, '## Requirements\n- **Kafka** on bare metal\n\nend');
+  const one = await http('GET', `/api.php?route=jobs/${id}`, { headers: withToken() });
+  assert.match(one.json.posting_text, /Kafka/);
+  const byUrl = await http('GET', '/api.php?route=jobs&search=4400000777', { headers: withToken() });
+  assert.deepEqual(byUrl.json.map((j) => j.id), [id]);
+  assert.deepEqual((await http('GET', '/api.php?route=jobs&search=bare%20metal', { headers: withToken() })).json, []);
+  assert.equal((await http('GET', '/api.php?route=jobs&search=bare%20metal&in_posting=1', { headers: withToken() })).json.length, 1);
+  const html = await http('PUT', `/api.php?route=jobs/${id}`, { headers: json(), body: { posting_text: '<div><p>x</p></div>' } });
+  assert.equal(html.status, 400);
+  assert.match(html.json.error, /not HTML/);
+  // the UI's PUT sends a fixed list of fields: posting_text stays
+  await http('PUT', `/api.php?route=jobs/${id}`, { headers: json(), body: { title: 'Cloud Developer II', status: 'new' } });
+  assert.match((await http('GET', `/api.php?route=jobs/${id}`, { headers: withToken() })).json.posting_text, /Kafka/);
+});
+
+test('api.php: flags=1, limit/offset pages, and a user column named like a reserved word ("order")', { skip }, async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(join(dir, 'crek.db'));
+  try { d.exec('ALTER TABLE jobs ADD COLUMN "order" INTEGER'); } catch { /* there already */ }
+  d.close();
+  const json = withToken({ 'Content-Type': 'application/json' });
+  for (let i = 0; i < 5; i++) await http('POST', '/api.php?route=jobs', { headers: json, body: { title: `Paged ${i}`, status: 'new' } });
+  const all = (await http('GET', '/api.php?route=jobs', { headers: withToken() })).json;
+  assert.ok(all.length >= 5);
+  assert.ok('order' in all[0], 'the user column comes back');
+  const flags = (await http('GET', '/api.php?route=jobs&flags=1', { headers: withToken() })).json;
+  assert.ok(flags.every((r) => r.has_posting_text === 0 || r.has_posting_text === 1 || r.has_posting_text === '0' || r.has_posting_text === '1'));
+  assert.ok(flags.some((r) => Number(r.has_posting_text) === 1), 'the row with a copy says so');
+  const p1 = (await http('GET', '/api.php?route=jobs&with=posting_text&limit=2&offset=0', { headers: withToken() })).json;
+  const p2 = (await http('GET', '/api.php?route=jobs&with=posting_text&limit=2&offset=2', { headers: withToken() })).json;
+  assert.equal(p1.length, 2);
+  assert.equal(p2.length, 2);
+  assert.ok(!p1.some((a) => p2.some((b) => b.id === a.id)), 'pages do not overlap');
+  assert.equal((await http('GET', '/api.php?route=jobs&limit=x', { headers: withToken() })).status, 200, 'a bad limit is ignored');
+  // through crek-db: every row, in pages
+  const db = await openDb({ backend: 'http-api', path_or_url: `${base}?route=`, token: TOKEN });
+  assert.equal((await db.listJobs({ postingText: true })).length, all.length);
+});

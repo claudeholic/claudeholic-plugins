@@ -24,5 +24,6 @@ else if (/SELECT @crek_id/.test(sql)) out.push('42');
 else if (/SELECT LAST_INSERT_ID\(\)/.test(sql)) out.push('7');
 else if (/ROW_COUNT\(\)/.test(sql)) out.push('1');
 else if (/SELECT JSON_OBJECT\(\s*'total'/.test(sql)) out.push(JSON.stringify({ total: 2, by_status: null, by_source: [{ source: 'x', count: 2 }], avg_match: 7.5, contacts_count: 1 }));
+else if (/information_schema\.COLUMNS/.test(sql) && !/CREATE TABLE/.test(sql)) out.push(process.env.FAKE_MYSQL_POSTING ?? '0');
 else if (/FROM contacts WHERE name/.test(sql)) out.push(JSON.stringify({ id: 7, name: 'Ann Lee', company_name: 'Initech', role: null, phone: '123', email: 'a@x', linkedin_url: null, notes: null }));
 process.stdout.write(out.length ? `${out.join('\n')}\n` : '');
