@@ -412,6 +412,25 @@
           }
         }
       ]
+    },
+    {
+      "version": "1.13.2",
+      "steps": [
+        {
+          "id": "posting-text-audit",
+          "kind": "one_time",
+          "required": false,
+          "command": "node \"${CLAUDE_PLUGIN_ROOT}/assets/crek-posting-text.mjs\" audit --config crek.config.json",
+          "title": {
+            "en": "Posting copies: look for home pages kept instead of the posting",
+            "pl": "Kopie ogłoszeń: sprawdź, czy zamiast ogłoszenia nie zapisano strony głównej"
+          },
+          "do": {
+            "en": "crek 1.13.0–1.13.1 kept the page a posting ended on even when an expired posting had redirected to the board's home page or list. Run the command (read only; ids, no texts) and show the list to the user: \"landing\" — the text of a home page or list; \"shared\" — one text under 3+ URLs of a site (a home page, or one text for several roles: open a source_url to see). Only on the user's word: crek-posting-text.mjs clear --ids … --confirmed --config crek.config.json removes those copies, a backup in tmp/crek-backups/posting-text.<date>.json first. From 1.13.2 a redirected page is refused at capture.",
+            "pl": "crek 1.13.0–1.13.1 zapisywał stronę, na której skończyło się ogłoszenie, także gdy wygasłe ogłoszenie przekierowało na stronę główną portalu albo listę ofert. Uruchom polecenie (tylko odczyt; numery wierszy, bez treści) i pokaż listę użytkownikowi: „landing” — treść strony głównej albo listy; „shared” — ta sama treść pod 3+ adresami jednego portalu (strona główna albo jeden tekst dla kilku ról: otwórz source_url, żeby sprawdzić). Tylko za zgodą użytkownika: crek-posting-text.mjs clear --ids … --confirmed --config crek.config.json usuwa te kopie, najpierw kopia zapasowa w tmp/crek-backups/posting-text.<data>.json. Od 1.13.2 przekierowana strona jest odrzucana już przy kopiowaniu."
+          }
+        }
+      ]
     }
   ]
 }

@@ -19,9 +19,14 @@
  * CREK posting text: paragraphs, **bold**, *italic*, lists, "## " headings, table rows with " | ",
  * no HTML, no buttons, no menus, no similar offers.
  *
- * Quality gates before anything is kept, each refusal with its reason: a closed posting (judge()
- * of crek-closed-rules.mjs), a login wall, a CAPTCHA or bot check, a copy under 300 characters,
- * none of the title's words in the copy, a collapsed LinkedIn description, no container at all.
+ * Quality gates before anything is kept, each refusal with its reason: a page redirected away from
+ * the posting — the board's home page, a list, a search, the company's page, an error page
+ * (redirectOf of crek-landing.mjs against the URL opened and the row's source_url / apply_url;
+ * code "redirected", the final URL in final_url; never kept, not even with --keep-closed), a closed
+ * posting (judge() of crek-closed-rules.mjs), a login wall, a CAPTCHA or bot check, a copy under
+ * 300 characters, none of the title's words in the copy, a collapsed LinkedIn description, no
+ * container at all, a copy that reads as a home page or list (two of its phrases, no JobPosting
+ * data: code "landing").
  *
  *   N=id  writes the copy straight into row id. Without =id the copy goes into the intermediate
  *         file <dir>/<sha1 of the canonical URL>.json (mode 0600) and `store --ids` puts it into
@@ -44,6 +49,16 @@
  * Rows that already have posting_text are skipped (unless --force). Only chrome-shared ports
  * (env CS_CHROME_PORT, 9226, 9227) — never 9222, which can be the user's everyday browser.
  *
+ * audit (read only) looks through the rows' copies for the ones that are not a posting: a text
+ * that reads as a board's home page or list (landingText of crek-landing.mjs — code "landing"),
+ * and groups of 3+ rows of one site whose copies are the same text (95%+) under different URLs
+ * ("shared": a home page copied for several expired postings — or one text for several roles;
+ * the user looks). It prints ids, sites, phrases, never the texts.
+ *
+ * clear --ids N,... --confirmed removes the copy of these rows (posting_text → NULL), after a backup
+ * of the copies into <config dir>/tmp/crek-backups/posting-text.<YYYYMMDD-HHMMSS>.json (0600, the
+ * newest 10 kept); only on the user's word — a copy is otherwise never removed.
+ *
  * store --ids assigns the files to rows by canonicalUrl (crek-refs.mjs) over the row's source_url /
  * apply_url and the file's url / urls, writes posting_text (same rules as above) and deletes the
  * files it stored (or found `same`); a file older than STALE_HOURS (48 h) is not stored (`stale`):
@@ -61,10 +76,12 @@ import {
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { postingTextValue, postingKey, plainWords, shingles, toPlain } from './crek-posting-format.mjs';
+import { postingTextValue, postingKey, plainWords, shingles, toPlain, overlap, SAME_POSTING } from './crek-posting-format.mjs';
 import { compareTexts } from './crek-posting-format.mjs';
 import { pageExpression } from './crek-posting-walker.mjs';
 import { judge } from './crek-closed-rules.mjs';
+import { redirectOf, landingText, landingPhrases } from './crek-landing.mjs';
+import { pruneBackups } from './crek-migrations.mjs';
 import { canonicalUrl } from './crek-refs.mjs';
 import { connect, listPages, closeTab, goto, sleep, isLinkedin, navigableUrl } from './crek-cdp.mjs';
 import { CHROME_SHARED_PORTS, findChromeSharedPort, openWorkTab, openInScan, cdpDriver, tabNumber, validScanName } from './crek-window.mjs';
@@ -169,7 +186,12 @@ const BOT_TEXT = /verify you are human|checking (if the site connection is secur
  * Why the copy of a page must not be kept, or null: {code, reason}. `seen` is what pageExpression
  * returned, `text` the normalised copy, `title` the title the copy must mention.
  */
-export function gate(seen, text, title, { keepClosed = false } = {}) {
+export function gate(seen, text, title, { keepClosed = false, wanted = [] } = {}) {
+  // Redirected away from the posting (crek-landing.mjs): an expired posting often lands on the
+  // board's home page or list, which says nothing about "closed" — never kept, not even with
+  // --keep-closed; the final URL is the proof.
+  const moved = seen.url ? redirectOf(wanted, seen.url, { canonical: canonicalUrl }) : null;
+  if (moved && !moved.ok) return { code: 'redirected', reason: `closed: ${moved.reason}`, final_url: moved.url };
   const verdict = judge({ url: seen.url, status: seen.status, title: seen.title, text: seen.page_text ?? '' });
   // A closed page usually still shows the text; for a row of its own (backfill, --keep-closed) the
   // copy is kept — but never a 404 or a not-found page (the other checks below refuse those anyway).
@@ -186,6 +208,10 @@ export function gate(seen, text, title, { keepClosed = false } = {}) {
   const n = toPlain(text ?? '').length;
   if (n < MIN_CHARS) return { code: 'short', reason: `too short (${n} characters, at least ${MIN_CHARS}) — not the posting, or not loaded yet` };
   if (title && !titleInText(title, text)) return { code: 'title', reason: `none of the title's words ("${title}") in the copy — the wrong part of the page` };
+  const landing = seen.jsonld?.text || seen.jsonld?.title ? null : landingText(text);
+  if (landing) {
+    return { code: 'landing', reason: `the copy reads as the board's home page or list of offers ("${landing.phrases.join('", "')}"), not one posting — a closed posting redirects there`, final_url: seen.url ?? null };
+  }
   return null;
 }
 
@@ -205,14 +231,16 @@ function unique(list) { return [...new Set(list.filter(Boolean))]; }
  * The copy of one page: {ok: true, record} or {ok: false, code, reason, seen}. `title` — the row's
  * title when known; else the JSON-LD title, the h1, the page title.
  */
-export function buildRecord(seen, { title = null, url = null, tab = null, board = null, now = new Date(), keepClosed = false } = {}) {
+export function buildRecord(seen, { title = null, url = null, tab = null, board = null, now = new Date(), keepClosed = false, wanted = [] } = {}) {
   const want = title || seen.jsonld?.title || seen.h1 || cleanTitle(seen.title) || null;
   let value;
   try { value = postingTextValue(seen.text ?? ''); } catch (err) { return { ok: false, code: 'html', reason: err.message, seen }; }
   const text = value.text ?? '';
-  const refused = gate(seen, text, want, { keepClosed });
+  const refused = gate(seen, text, want, { keepClosed, wanted });
   if (refused) return { ok: false, ...refused, seen };
   const warnings = [...(seen.warnings ?? [])];
+  const moved = seen.url ? redirectOf(wanted, seen.url, { canonical: canonicalUrl }) : null;
+  if (moved?.ok) warnings.push(moved.warning);
   if ((seen.method === 'selector' || seen.method === 'linkedin') && seen.jsonld?.text) {
     const c = coverage(seen.jsonld.text, text);
     if (c < 0.6) warnings.push(`the copy holds only ${Math.round(c * 100)}% of the JSON-LD description — posting.selector of this board may be stale`);
@@ -345,11 +373,18 @@ function verdictReason(id, res) {
   return `row #${id} holds another posting text (${pct}% the same): a separate posting — record a new row for it, then store --ids <new id> (--force overwrites, only on the user's explicit word)`;
 }
 
-async function keep(seen, base, ctx, row) {
+/** The URLs a posting was opened at: the requested one (--urls) and the row's source_url / apply_url. */
+function wantedOf(row, requested = null) {
+  return unique([requested, row?.source_url, row?.apply_url]);
+}
+
+async function keep(seen, base, ctx, row, wanted = []) {
   const board = boardFor(seen.url || base.url, ctx.boards);
-  const built = buildRecord(seen, { title: row?.title ?? base.title ?? null, url: base.url, tab: base.tab ?? null, board, now: ctx.now?.() ?? new Date(), keepClosed: Boolean(ctx.keepClosed && row) });
+  const built = buildRecord(seen, { title: row?.title ?? base.title ?? null, url: base.url, tab: base.tab ?? null, board, now: ctx.now?.() ?? new Date(), keepClosed: Boolean(ctx.keepClosed && row), wanted });
   const head = { ...base, url: seen.url || base.url, board: board?.key ?? null };
-  if (!built.ok) return { ...head, status: 'refused', reason: built.reason, code: built.code, method: seen.method ?? null };
+  if (!built.ok) {
+    return { ...head, status: 'refused', reason: built.reason, code: built.code, method: seen.method ?? null, ...(built.final_url ? { final_url: built.final_url } : {}) };
+  }
   const r = built.record;
   const out = { ...head, method: r.method, selector: r.selector, chars: r.chars, truncated: r.truncated, key: r.key, warnings: r.warnings };
   if (!row) return { ...out, status: 'file', path: writeRecord(ctx.dir, r) };
@@ -387,7 +422,8 @@ export async function captureTabs(d, specs, ctx) {
       page = await d.attach(target);
       const board = boardFor(target.url, ctx.boards);
       const seen = await page.evaluate(pageExpression(postingFor(board, ctx.config)));
-      results.push(await keep(seen, { ...base, url: target.url }, ctx, row));
+      // the tab's own address is where it ended; the row (N=id) says where the posting was
+      results.push(await keep(seen, { ...base, url: target.url }, ctx, row, wantedOf(row)));
     } catch (err) {
       results.push({ ...base, url: target.url, status: 'error', reason: failure(err) });
     } finally {
@@ -423,7 +459,7 @@ export async function captureUrls(d, items, ctx) {
         if (isLinkedin(finalUrl)) { results.push({ ...base, board: 'linkedin', status: 'skipped', reason: `redirected to LinkedIn — ${LINKEDIN_SKIPPED}` }); continue; }
         const board = boardFor(finalUrl, ctx.boards);
         const seen = await tab.page.evaluate(pageExpression(postingFor(board, ctx.config)));
-        results.push(await keep(seen, base, ctx, row));
+        results.push(await keep(seen, { ...base, url: item.url }, ctx, row, wantedOf(row, item.url)));
       } catch (err) {
         results.push({ ...base, status: 'error', reason: failure(err) });
       }
@@ -474,6 +510,92 @@ export async function storeIds(pipe, ids, ctx) {
   return results;
 }
 
+// ---------------------------------------------------------------- audit / clear
+
+const siteKey = (url) => { try { return new URL(String(url)).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; } };
+
+/**
+ * Copies that are not a posting (read only): [{id, site, kind: landing|shared, phrases, group}].
+ * `rows`: [{id, source_url, posting_text}].
+ */
+export function auditCopies(rows) {
+  const out = new Map();
+  const add = (r, kind, extra) => {
+    const id = Number(r.id);
+    const cur = out.get(id) ?? { id, site: siteKey(r.source_url), kinds: [], phrases: landingPhrases(r.posting_text) };
+    if (!cur.kinds.includes(kind)) cur.kinds.push(kind);
+    Object.assign(cur, extra);
+    out.set(id, cur);
+  };
+  const bySite = new Map();
+  for (const r of rows) {
+    if (!r.posting_text) continue;
+    if (landingText(r.posting_text)) add(r, 'landing');
+    const site = siteKey(r.source_url);
+    if (!site) continue;
+    if (!bySite.has(site)) bySite.set(site, []);
+    bySite.get(site).push({ r, sh: shingles(r.posting_text), url: canonicalUrl(r.source_url) });
+  }
+  for (const list of bySite.values()) {
+    const near = list.map(() => []);
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        if (list[i].url === list[j].url) continue;
+        if (overlap(list[i].sh, list[j].sh) >= SAME_POSTING) { near[i].push(j); near[j].push(i); }
+      }
+    }
+    const done = new Set();
+    for (let i = 0; i < list.length; i++) {
+      if (done.has(i) || !near[i].length) continue;
+      const group = [];
+      const stack = [i];
+      done.add(i);
+      while (stack.length) {
+        const x = stack.pop();
+        group.push(x);
+        for (const y of near[x]) if (!done.has(y)) { done.add(y); stack.push(y); }
+      }
+      const urls = new Set(group.map((x) => list[x].url));
+      if (group.length < 3 || urls.size < 3) continue;
+      const ids = group.map((x) => Number(list[x].r.id)).sort((a, b) => a - b);
+      for (const x of group) add(list[x].r, 'shared', { group: ids });
+    }
+  }
+  return [...out.values()].sort((a, b) => a.id - b.id);
+}
+
+/** clear: back the copies up, then remove them. Returns [{id, status: cleared|nothing|missing|error}]. */
+export async function clearCopies(pipe, ids, { backupDir, now = new Date() }) {
+  const rows = [];
+  const results = [];
+  for (const id of ids) {
+    const row = await pipe.getJob(id, { postingText: true });
+    if (!row) results.push({ id, status: 'missing', reason: `no row #${id}` });
+    else if (!row.posting_text) results.push({ id, status: 'nothing', reason: 'no posting_text' });
+    else rows.push(row);
+  }
+  if (!rows.length) return { backup: null, results };
+  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`;
+  let backup = join(backupDir, `posting-text.${stamp}.json`);
+  for (let i = 2; existsSync(backup); i++) backup = join(backupDir, `posting-text.${stamp}-${i}.json`);
+  const saved = rows.map((r) => ({ id: Number(r.id), source_url: r.source_url ?? null, posting_text: r.posting_text }));
+  writeFileSync(backup, `${JSON.stringify(saved, null, 1)}\n`, { mode: 0o600 });
+  chmodSync(backup, 0o600);
+  pruneBackups(backupDir, 'posting-text.');
+  for (const r of rows) {
+    try {
+      // "" is NULL in crek-db: the explicit removal (an empty capture never gets here)
+      if (!await pipe.updateJob(r.id, { posting_text: '' })) results.push({ id: Number(r.id), status: 'missing', reason: `no row #${r.id}` });
+      else results.push({ id: Number(r.id), status: 'cleared', chars: r.posting_text.length, key: postingKey(r.posting_text) });
+    } catch (err) {
+      results.push({ id: Number(r.id), status: 'error', reason: failure(err), db_error: true });
+    }
+  }
+  return { backup, results: results.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)) };
+}
+
 // ---------------------------------------------------------------- CLI
 
 function usageText() {
@@ -481,6 +603,8 @@ function usageText() {
        node crek-posting-text.mjs capture --urls <file|-> [--scan NAME] [--delay ms] [options]
        node crek-posting-text.mjs store --ids ID,... [options]
        node crek-posting-text.mjs prune [--older-than 14d] [options]
+       node crek-posting-text.mjs audit [options]
+       node crek-posting-text.mjs clear --ids ID,... --confirmed [options]
 
   capture --tabs   copy open tabs, by the [N] prefix of their title (read only: no click, no
                    navigation); N=id writes into row id, plain N into the intermediate file
@@ -488,6 +612,10 @@ function usageText() {
                    one background tab of its own, closed at the end; LinkedIn never opened
   store --ids      put the intermediate files into these rows (matched by URL), delete them
   prune            delete intermediate files older than --older-than (default ${DEFAULT_PRUNE})
+  audit            read only: the rows whose copy is a home page / list ("landing") or the same
+                   text as 2+ other rows of the site under other URLs ("shared") — ids, no texts
+  clear            remove the copies of these rows (after a backup in <config dir>/tmp/crek-backups,
+                   0600) — with --confirmed, only on the user's word
   --scan NAME      --urls: open the tab in that scan's window (crek-window.mjs scan) instead of
                    CREK's work window
   --delay ms       --urls: pause between pages (default ${DEFAULT_DELAY_MS}, plus up to half of it at random)
@@ -503,7 +631,7 @@ function usageText() {
 export function parseArgs(argv) {
   const [cmd, ...args] = argv;
   if (cmd === '-h' || cmd === '--help') throw new UsageError('');
-  if (!['capture', 'store', 'prune'].includes(cmd)) throw new UsageError(cmd ? `unknown command ${cmd}` : 'give a command: capture, store or prune');
+  if (!['capture', 'store', 'prune', 'audit', 'clear'].includes(cmd)) throw new UsageError(cmd ? `unknown command ${cmd}` : 'give a command: capture, store, prune, audit or clear');
   const opt = { cmd, delay: DEFAULT_DELAY_MS, olderThan: DEFAULT_PRUNE };
   const value = (i, name) => {
     const v = args[i];
@@ -524,13 +652,16 @@ export function parseArgs(argv) {
     else if (a === '--force') opt.force = true;
     else if (a === '--keep-closed') opt.keepClosed = true;
     else if (a === '--json') opt.json = true;
+    else if (a === '--confirmed') opt.confirmed = true;
     else if (a === '-h' || a === '--help') throw new UsageError('');
     else throw new UsageError(`unknown option ${a}`);
   }
   if (cmd === 'capture' && !opt.tabs === !opt.urls) throw new UsageError('capture takes exactly one of --tabs or --urls');
   if (cmd !== 'capture' && (opt.tabs || opt.urls)) throw new UsageError(`${cmd} takes no --tabs / --urls`);
-  if (cmd === 'store' && !opt.ids) throw new UsageError('store needs --ids');
-  if (cmd !== 'store' && opt.ids) throw new UsageError(`${cmd} takes no --ids`);
+  if ((cmd === 'store' || cmd === 'clear') && !opt.ids) throw new UsageError(`${cmd} needs --ids`);
+  if (cmd !== 'store' && cmd !== 'clear' && opt.ids) throw new UsageError(`${cmd} takes no --ids`);
+  if (cmd === 'clear' && !opt.confirmed) throw new UsageError('clear needs --confirmed: the user has seen the rows (audit) and said to remove their copies');
+  if (cmd !== 'clear' && opt.confirmed) throw new UsageError('--confirmed goes with clear');
   if (opt.scan !== undefined && !opt.urls) throw new UsageError('--scan goes with capture --urls');
   if (opt.scan !== undefined && !validScanName(opt.scan)) throw new UsageError(`not a scan name: ${opt.scan}`);
   if (!Number.isFinite(opt.delay) || opt.delay < 0) throw new UsageError('--delay takes milliseconds, e.g. --delay 3000');
@@ -609,7 +740,7 @@ export async function main(argv, deps = {}) {
       items = parseUrlList(JSON.parse(opt.urls === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(opt.urls), 'utf8')));
     } catch (err) { stderr(`error: cannot read the URL list: ${err.message}`); stderr(usageText()); return 2; }
   }
-  const needDb = opt.cmd === 'store' || opt.tabs?.some((t) => t.id != null) || items?.some((x) => x.id != null);
+  const needDb = opt.cmd === 'store' || opt.cmd === 'audit' || opt.cmd === 'clear' || opt.tabs?.some((t) => t.id != null) || items?.some((x) => x.id != null);
 
   // The database first: nothing is read from the browser for a row that cannot be written.
   let pipe = deps.pipe ?? null;
@@ -624,6 +755,33 @@ export async function main(argv, deps = {}) {
   }
   const boards = deps.boards ?? JSON.parse(readFileSync(BOARDS_FILE, 'utf8')).boards;
   const ctx = { boards, config, dir, pipe, force: Boolean(opt.force), keepClosed: Boolean(opt.keepClosed), now: deps.now, random: deps.random, delay: opt.delay };
+  if (opt.cmd === 'audit' || opt.cmd === 'clear') {
+    try {
+      if (opt.cmd === 'audit') {
+        const found = auditCopies(await pipe.listJobs({ postingText: true }));
+        if (opt.json) stdout(JSON.stringify(found, null, 1));
+        else if (!found.length) stdout('no copy reads as a home page or list');
+        else {
+          for (const r of found) stdout(`#${r.id} | ${r.site ?? '-'} | ${r.kinds.join(', ')}${r.phrases.length ? ` | "${r.phrases.join('", "')}"` : ''}${r.group ? ` | same text as ${r.group.filter((x) => x !== r.id).map((x) => `#${x}`).join(' ')}` : ''}`);
+          stdout('\nshow these to the user; check a row by its source_url; then clear --ids … --confirmed removes the copies (a backup first)');
+        }
+        return 0;
+      }
+      if (!configPath) { stderr('error: clear needs --config crek.config.json (the backup goes next to it)'); return 2; }
+      const { backup, results: cleared } = await clearCopies(pipe, opt.ids, { backupDir: join(dirname(configPath), 'tmp', 'crek-backups'), now: deps.now?.() ?? new Date() });
+      if (opt.json) stdout(JSON.stringify({ backup, results: cleared }, null, 1));
+      else {
+        if (backup) stdout(`backup: ${backup}`);
+        for (const r of cleared) stdout(`#${r.id} | ${r.status}${r.chars ? ` | ${r.chars} chars` : ''}${r.reason ? ` | ${r.reason}` : ''}`);
+      }
+      return cleared.some((r) => r.db_error) ? 1 : 0;
+    } catch (err) {
+      stderr(`error: ${failure(err)}`);
+      return 1;
+    } finally {
+      if (ownPipe) await pipe.close?.();
+    }
+  }
   let results;
   try {
     if (opt.cmd === 'store') {

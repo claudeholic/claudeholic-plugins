@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.13.2 — 2026-11-22
+
+- **A posting that redirected is not copied** (`assets/crek-landing.mjs`, in the copy gate of
+  `crek-posting-text.mjs` — every path: `capture --urls`, `capture --tabs` of the scan, apply and
+  report). An expired posting often lands on the board's home page, a list, a search, the
+  company's page or an error page without saying "closed"; a backfill on a real pipeline kept such
+  pages as the copy of 47 rows (and some 20 more of lists and error pages). Now the page's final URL
+  is compared with the URL opened and the row's `source_url` / `apply_url`: the same address up to
+  the scheme, `www.`, a trailing slash and the query, the same canonical URL, or another path of the
+  site that keeps the posting's id (`/szczegoly/praca/…,oferta,<id>` → `/praca/…`, `/j/<id>` →
+  `/<company>/j/<id>`) is the posting; a page that itself looks like one posting (a short link
+  resolved, an aggregator handing over to the employer's ATS) is kept with a warning. A home page
+  (`/`, `/pl`), an error page (`?error=true`, `?not_found=true`, `/404`, `/offer-not-found/…`), a
+  page above the posting (the company, the list), a list or search (`/jobs`, `/careers`,
+  `…-jobs`, `?q=`) or an unrelated page is refused: `refused`, code `redirected`, the final URL in
+  `final_url` — never kept, not even with `--keep-closed`. A tab copied without its row is checked
+  by its address alone. A copy that reads as a home page or list (two of its phrases — "Post a
+  job", "Dodaj ogłoszenie", "43,726 jobs posted" — and no JobPosting data) is refused as `landing`.
+- **`crek-posting-text.mjs audit`** (read only): the copies that read as a home page or list, and
+  groups of 3+ rows of a site with the same text under different URLs — ids, never the texts.
+  **`clear --ids … --confirmed`** removes copies on the user's word, after a backup
+  (`tmp/crek-backups/posting-text.<date>.json`, 0600, the newest 10 kept).
+- Upgrade step for 1.13.2 (`migrations.json`): run the audit, the user decides what to clear.
+- New tests `landing.test.mjs`; `posting-text.test.mjs` with redirect fixtures, audit and clear.
+
 ## 1.13.1 — 2026-11-22
 
 - **Dates in the logs, one definition** (`assets/crek-dates.mjs`, used by `crek-silence.mjs` for the

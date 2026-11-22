@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import {
   parseTabs, parseIds, parseAge, parseUrlList, boardFor, postingFor, titleWords, titleInText, cleanTitle, gate,
   coverage, buildRecord, filePath, writeRecord, readRecords, recordsForRow, applyText, prune, captureTabs,
-  captureUrls, storeIds, parseArgs, main, UsageError, MIN_CHARS, LINKEDIN_SKIPPED,
+  captureUrls, storeIds, parseArgs, main, UsageError, MIN_CHARS, LINKEDIN_SKIPPED, auditCopies,
 } from '../assets/crek-posting-text.mjs';
 import { postingKey, TRUNCATION_MARK, POSTING_TEXT_LIMIT } from '../assets/crek-posting-format.mjs';
 import { pageEnv, evaluateIn } from './fixtures/mini-dom.mjs';
@@ -21,6 +21,8 @@ import { pageEnv, evaluateIn } from './fixtures/mini-dom.mjs';
 const BOARDS = JSON.parse(readFileSync(fileURLToPath(new URL('../assets/boards.json', import.meta.url)), 'utf8')).boards;
 const fixture = (name) => readFileSync(fileURLToPath(new URL(`./fixtures/postings/${name}.html`, import.meta.url)), 'utf8');
 const tmp = () => mkdtempSync(join(tmpdir(), 'crek-posting-'));
+const [maj, min] = process.versions.node.split('.').map(Number);
+const hasSqlite = maj > 22 || (maj === 22 && min >= 13);
 
 const LI_URL = 'https://www.linkedin.com/jobs/view/4000000001/';
 const JJ_URL = 'https://justjoin.it/job-offer/northwind-traders-senior-go-engineer-warszawa-go';
@@ -474,4 +476,115 @@ test('CLI: the default directory is <config dir>/tmp/crek-postings; prune report
     assert.equal(await main(['prune', '--config', config, '--older-than', '1d', '--json'], { stdout: (s) => p.push(s), stderr: () => {} }), 0);
     assert.deepEqual(JSON.parse(p.join('')), { dir: join(base, 'tmp', 'crek-postings'), deleted: 0, kept: 1 });
   } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- redirects (crek-landing.mjs)
+
+const TP_UUID = '01000000-aaaa-bbbb-cccc-08df00000002';
+const TP_OLD = `https://theprotocol.it/szczegoly/praca/senior-go-engineer-warszawa,oferta,${TP_UUID}`;
+const TP_NEW = `https://theprotocol.it/praca/senior-go-engineer-warszawa,oferta,${TP_UUID}?s=-42`;
+// A board's home page after an expired posting: its menu even names "Go" and "Engineer".
+const HOME = page('Znajdź pracę w branży IT', '<p><b>Dodaj ogłoszenie</b></p><p><b>Najpopularniejsze specjalizacje:</b> backend, frontend, devOps, Go, Senior Engineer, security, QA/testing, helpdesk, IT admin, data analytics, big data, UX/UI, project management, AI/ML, fullstack, game dev, mobile, embedded, architect.</p>'
+  + '<ul><li>Senior Go Engineer — Warszawa</li><li>Platform Engineer — Kraków</li><li>Data Engineer — Gdańsk</li><li>Cloud Engineer — Wrocław</li></ul>'
+  + '<p>Tysiące ofert pracy w IT w jednym miejscu: wybierz technologię, tryb pracy, lokalizację i zarobki, a my pokażemy oferty dla ciebie.</p>');
+
+test('capture --urls: a redirect to the home page, a list or an error page is refused (even --keep-closed), the final URL as proof; a canonical hop is kept', async () => {
+  const dir = tmp();
+  try {
+    const d = fakeBrowser([], {
+      web: {
+        [TP_OLD]: { html: page('Senior Go Engineer'), finalUrl: TP_NEW },
+        'https://theprotocol.it/szczegoly/praca/gone,oferta,01000000-aaaa-bbbb-cccc-08df00000003': { html: HOME, finalUrl: 'https://theprotocol.it/' },
+        'https://job-boards.greenhouse.io/northwind/jobs/8000000001': { html: page('Senior Go Engineer'), finalUrl: 'https://job-boards.greenhouse.io/northwind?error=true' },
+        'http://short.test/abc123x': { html: page('Senior Go Engineer'), finalUrl: 'https://job-boards.greenhouse.io/northwind/jobs/6200000001' },
+      },
+    });
+    const pipe = fakePipe([
+      { id: 80, title: 'Senior Go Engineer', source_url: TP_OLD, posting_text: null },
+      { id: 81, title: 'Senior Go Engineer', source_url: 'https://theprotocol.it/szczegoly/praca/gone,oferta,01000000-aaaa-bbbb-cccc-08df00000003', posting_text: null },
+      { id: 82, title: 'Senior Go Engineer', source_url: 'https://job-boards.greenhouse.io/northwind/jobs/8000000001', posting_text: null },
+      { id: 83, title: 'Senior Go Engineer', source_url: 'http://short.test/abc123x', posting_text: null },
+    ]);
+    const res = await captureUrls(d, parseUrlList(pipe.rows.map((r) => ({ ...r }))), ctxFor(dir, pipe, { delay: 0, keepClosed: true }));
+    assert.deepEqual(res.map((r) => [r.id, r.status, r.code ?? null]), [[80, 'stored', null], [81, 'refused', 'redirected'], [82, 'refused', 'redirected'], [83, 'stored', null]]);
+    assert.equal(res[1].final_url, 'https://theprotocol.it/');
+    assert.match(res[1].reason, /^closed: redirected to the home page \(https:\/\/theprotocol\.it\/\)/);
+    assert.match(res[2].reason, /an error \/ not-found page/);
+    assert.ok(res[3].warnings.some((w) => /check it is the same posting/.test(w)), 'an aggregator / short link: kept with a warning');
+    assert.deepEqual(pipe.updates.map(([id]) => id), [80, 83], 'nothing written for the redirected rows');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('capture --tabs: a tab that ended on a list (N=id: against the row) or on a home page (no row) is refused; a home page text is refused by its phrases', async () => {
+  const dir = tmp();
+  try {
+    const d = fakeBrowser([
+      { n: 1, url: 'https://himalayas.app/jobs', html: page('Senior Go Engineer') },
+      { n: 2, url: 'https://weworkremotely.com/', html: page('Senior Go Engineer') },
+      { n: 3, url: 'https://example-board.test/offer/991234-senior-go-engineer', html: HOME },
+    ]);
+    const pipe = fakePipe([{ id: 90, title: 'Senior Go Engineer', source_url: 'https://himalayas.app/companies/northwind/jobs/senior-go-engineer', posting_text: null }]);
+    const res = await captureTabs(d, parseTabs('1=90,2,3'), ctxFor(dir, pipe));
+    assert.deepEqual(res.map((r) => [r.status, r.code]), [['refused', 'redirected'], ['refused', 'redirected'], ['refused', 'landing']]);
+    assert.match(res[0].reason, /a list of offers \(https:\/\/himalayas\.app\/jobs\)/);
+    assert.match(res[1].reason, /not one posting/);
+    assert.match(res[2].reason, /Dodaj ogłoszenie/);
+    assert.deepEqual(pipe.updates, []);
+    assert.deepEqual(readRecords(dir), [], 'no file either');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- audit / clear
+
+const HOME_TEXT = '**Dodaj ogłoszenie**\n\n## Znajdź pracę w branży IT\n\n**Najpopularniejsze specjalizacje:**\n\nbackend\nfrontend\ndevOps\n\n'
+  + 'Senior Go Engineer — Warszawa\nPlatform Engineer — Kraków\nData Engineer — Gdańsk\nCloud Engineer — Wrocław\n\nTysiące ofert pracy w IT w jednym miejscu.';
+const LIST_TEXT = '## Remote jobs\n\nDiscover remote and work from home roles at companies that hire across Europe; filter by skill, seniority and time zone, and save a search for later. '
+  + 'Platform Engineer at Northwind, Data Engineer at Tailspin Toys, Go Engineer at Adventure Works, SRE at Contoso — new roles every hour, updated all day.';
+
+test('audit: a home page text, and one text under 3+ URLs of a site; never the texts themselves', () => {
+  const rows = [
+    { id: 1, source_url: 'https://theprotocol.it/praca/a,oferta,01000000-aaaa-bbbb-cccc-08df00000011', posting_text: HOME_TEXT },
+    { id: 2, source_url: 'https://himalayas.app/companies/a/jobs/one-two-three', posting_text: LIST_TEXT },
+    { id: 3, source_url: 'https://himalayas.app/companies/b/jobs/four-five-six', posting_text: `${LIST_TEXT} ` },
+    { id: 4, source_url: 'https://himalayas.app/companies/c/jobs/seven-eight-nine', posting_text: LIST_TEXT },
+    { id: 5, source_url: 'https://nofluffjobs.com/pl/job/go-engineer-northwind-remote', posting_text: LONG_BODY },
+    { id: 6, source_url: 'https://nofluffjobs.com/pl/job/go-engineer-northwind-gdansk', posting_text: LONG_BODY },
+    { id: 7, source_url: 'https://himalayas.app/companies/c/jobs/seven-eight-nine', posting_text: null },
+  ];
+  const found = auditCopies(rows);
+  assert.deepEqual(found.map((r) => [r.id, r.kinds]), [[1, ['landing']], [2, ['shared']], [3, ['shared']], [4, ['shared']]], 'a pair of the same posting in two cities is not listed');
+  assert.deepEqual(found[1].group, [2, 3, 4]);
+  assert.ok(found[0].phrases.includes('Dodaj ogłoszenie'));
+  assert.ok(!JSON.stringify(found).includes('Tysiące'), 'no text in the output');
+});
+
+test('CLI clear: --confirmed needed; a backup of the copies (0600) first, then posting_text is NULL; rows without a copy untouched', { skip: !hasSqlite }, async () => {
+  const { openDb } = await import('../assets/crek-db.mjs');
+  const d2 = tmp();
+  try {
+    const cfgPath = join(d2, 'crek.config.json');
+    writeFileSync(cfgPath, JSON.stringify({ version: 2, db: { backend: 'sqlite', path_or_url: 'crek.db' } }));
+    const db = await openDb({ backend: 'sqlite', path_or_url: 'crek.db' }, { baseDir: d2, create: true });
+    await db.init();
+    const a = await db.insertJob({ title: 'A', status: 'new', source_url: 'https://theprotocol.it/praca/a,oferta,01000000-aaaa-bbbb-cccc-08df00000011', posting_text: HOME_TEXT });
+    const b = await db.insertJob({ title: 'B', status: 'new', source_url: 'https://example-board.test/offer/991234', posting_text: LIST_TEXT });
+    const c = await db.insertJob({ title: 'C', status: 'new' });
+    await db.close();
+    const out = [];
+    const err = [];
+    const run = (...x) => main(x, { stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
+    assert.equal(await run('clear', '--ids', String(a), '--config', cfgPath), 2, 'no --confirmed');
+    assert.equal(await run('audit', '--config', cfgPath, '--json'), 0);
+    assert.deepEqual(JSON.parse(out.pop()).map((r) => r.id), [a]);
+    assert.equal(await run('clear', '--ids', `${a},${c}`, '--confirmed', '--config', cfgPath, '--json'), 0);
+    const res = JSON.parse(out.pop());
+    assert.deepEqual(res.results.map((r) => [r.id, r.status]), [[a, 'cleared'], [c, 'nothing']]);
+    assert.equal(statSync(res.backup).mode & 0o777, 0o600);
+    assert.ok(res.backup.startsWith(join(d2, 'tmp', 'crek-backups', 'posting-text.')));
+    assert.deepEqual(JSON.parse(readFileSync(res.backup, 'utf8')), [{ id: a, source_url: 'https://theprotocol.it/praca/a,oferta,01000000-aaaa-bbbb-cccc-08df00000011', posting_text: HOME_TEXT }]);
+    const db2 = await openDb({ backend: 'sqlite', path_or_url: 'crek.db' }, { baseDir: d2 });
+    assert.equal((await db2.getJob(a, { postingText: true })).posting_text, null);
+    assert.ok((await db2.getJob(b, { postingText: true })).posting_text, 'the other row keeps its copy');
+    await db2.close();
+  } finally { rmSync(d2, { recursive: true, force: true }); }
 });

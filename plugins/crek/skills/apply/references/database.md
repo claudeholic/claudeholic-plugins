@@ -129,7 +129,13 @@ posting's page still exists, one status at a time, the most valuable first — `
 capture --urls - --keep-closed --config crek.config.json` (one tab of the script's own in CREK's
 work window, a pause between pages, `--delay` to slow it down; a row that already has a copy is
 skipped; `--keep-closed` keeps the text of a page that says the posting is closed but still shows
-it; a missing page is left without one). It can be stopped and run again.
+it; a missing page is left without one — and so is a page the posting redirected away from: the
+board's home page, a list, a search, the company's page or an error page, refused as `redirected`
+with the final URL as proof, `--keep-closed` or not). It can be stopped and run again.
+`crek-posting-text.mjs audit --config crek.config.json` (read only) lists the copies that read as
+a home page or list (`landing`) or share one text under 3+ URLs of a site (`shared`); on the user's
+word `clear --ids … --confirmed` removes them (a backup in `tmp/crek-backups/` first) — the only
+way a copy is removed.
 
 `--in-posting` on an http-api reads every copy (in pages) to search their plain form: combine it
 with `--status` when the archive is large. LinkedIn pages are never opened by the
