@@ -21,8 +21,16 @@
 //
 // Chrome writes the file under the name the site gives it; an existing file
 // of the same name in DIR is overwritten.
+//
+// The resident chrome-download-keeper already keeps every isolated window
+// free of the "Save as" dialog (files go to its own directory). This command
+// takes a lease on its window over the keeper's socket, so the keeper does
+// not interfere while it runs and restores its own override right after it
+// exits — Chrome drops this command's override together with its CDP
+// connection, which would otherwise bring the dialog back.
 
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 
 const PORT = process.env.CS_CHROME_PORT ?? '9226';
@@ -58,6 +66,18 @@ try {
 } catch {
   console.error(`chrome-shared-download: shared Chrome is not running on port ${PORT} — open the page with the browser tools first`);
   process.exit(1);
+}
+
+// Lease on a context from chrome-download-keeper (null when no keeper runs).
+// The socket stays open until this process ends; its closing ends the lease.
+function leaseFromKeeper(context) {
+  return new Promise(resolve => {
+    const s = net.connect(`\0chrome-shared-download-keeper-${process.getuid()}-${PORT}`);
+    const t = setTimeout(() => { s.destroy(); resolve(null); }, 2000);
+    s.on('error', () => { clearTimeout(t); resolve(null); });
+    s.once('data', () => { clearTimeout(t); resolve(s); });
+    s.on('connect', () => s.write(JSON.stringify({op: 'lease', context}) + '\n'));
+  });
 }
 
 const ws = new WebSocket(version.webSocketDebuggerUrl);
@@ -143,6 +163,7 @@ try {
     // Contexts created over CDP (isolatedContext windows) are listed; the
     // shared main window is the default context and takes no id.
     const isolated = browserContextIds.includes(ctx);
+    if (isolated) await leaseFromKeeper(ctx);
     await send('Browser.setDownloadBehavior', {
       behavior: 'allow',
       downloadPath: dir,

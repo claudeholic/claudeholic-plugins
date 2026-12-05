@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+// chrome-download-keeper — no "Save as" dialog in the shared Chrome's session
+// windows, ever, whether or not the agent armed the download.
+//
+// Why: every isolatedContext window is a browser context Chrome created over
+// CDP (an off-the-record profile). With no CDP download override such a
+// context falls back to Chrome's own download handling, which opens the
+// system "Save as" dialog on the user's screen. The profile preferences
+// (download.prompt_for_download=false, download.default_directory) do not
+// change that — tested on Chrome 152. Only Browser.setDownloadBehavior does,
+// and Chrome keeps it only while the CDP connection that set it stays open
+// (closing that connection puts the context back to the default behaviour —
+// unless another connection has set an override since: last writer wins).
+//
+// So this small resident process keeps one CDP connection to the shared
+// Chrome and sets {behavior: "allow", downloadPath: DIR} on every isolated
+// context as soon as its first tab appears. Files land in DIR under the
+// name the site gives (an existing file of that name is overwritten).
+// The shared main window (default context) is left alone: it downloads
+// silently into the user's normal download folder by its preferences.
+//
+//   DIR = $CS_DOWNLOAD_DIR, else <XDG download dir>/chrome-shared
+//
+// chrome-shared-download (task-specific directory, BEGIN/DONE report) takes a
+// lease on its context over the keeper's socket: while it runs, the keeper
+// leaves that context alone, and when it exits (in any way — the socket
+// closes) the keeper sets its own override again, which Chrome would
+// otherwise have dropped together with the command's CDP connection.
+//
+// Singleton per user and Chrome port (abstract unix socket). A newer plugin
+// version replaces an older running keeper. Never starts Chrome: it only
+// watches the CDP port directly (not the lazy proxy, which would wake it).
+// Logs to stdout (the wrapper sends it to chrome-shared.log).
+
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+
+const PORT = Number(process.env.CS_CHROME_PORT ?? 9226);
+const VERSION = (() => {
+  try {
+    const manifest = new URL('../.claude-plugin/plugin.json', import.meta.url);
+    return JSON.parse(fs.readFileSync(manifest, 'utf8')).version ?? '0.0.0';
+  } catch { return '0.0.0'; }
+})();
+const SOCKET = `\0chrome-shared-download-keeper-${process.getuid()}-${PORT}`;
+const POLL_MS = 2000;      // how often to look for a (re)started Chrome
+const REARM_DELAY_MS = 300; // after a lease ends
+
+function log(...a) {
+  console.log(`${new Date().toISOString()} [download-keeper ${VERSION}:${process.pid}] ${a.join(' ')}`);
+}
+
+function downloadDir() {
+  if (process.env.CS_DOWNLOAD_DIR) return path.resolve(process.env.CS_DOWNLOAD_DIR);
+  let base = '';
+  try {
+    base = execFileSync('xdg-user-dir', ['DOWNLOAD'], {encoding: 'utf8', timeout: 3000}).trim();
+  } catch {}
+  // xdg-user-dir answers $HOME when the entry is missing — not a download dir.
+  if (!base || base === os.homedir()) base = path.join(os.homedir(), 'Downloads');
+  return path.join(base, 'chrome-shared');
+}
+const DIR = downloadDir();
+
+function cmpVersion(a, b) {
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  return 0;
+}
+
+// ---- Chrome side -----------------------------------------------------------
+
+// The CDP port must belong to this user's Chrome: another user's browser on
+// the same port must not get downloads redirected into our home directory.
+// Owner uid of the listening socket: `ss` (netlink) first — /proc/net/tcp can
+// miss a listening socket on a busy machine. Unknown owner -> go ahead; only
+// a socket positively owned by someone else stops the keeper.
+function portOwner() {
+  try {
+    const out = execFileSync('ss', ['-ltnHe', `sport = :${PORT}`], {encoding: 'utf8', timeout: 3000});
+    const m = out.match(/\buid:(\d+)/);
+    if (m) return Number(m[1]);
+  } catch {}
+  const hex = PORT.toString(16).toUpperCase().padStart(4, '0');
+  for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    let lines;
+    try { lines = fs.readFileSync(f, 'utf8').split('\n').slice(1); } catch { continue; }
+    for (const l of lines) {
+      const c = l.trim().split(/\s+/);
+      if (c.length > 7 && c[1].endsWith(`:${hex}`) && c[3] === '0A') return Number(c[7]);
+    }
+  }
+  return null;
+}
+
+let cdp = null;            // {ws, send}
+const armed = new Set();   // context ids carrying our override
+const leases = new Map();  // context id -> number of active leases
+
+function connect(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  let nextId = 1;
+  const pending = new Map();
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    if (ws.readyState !== WebSocket.OPEN) return reject(new Error('not connected'));
+    const id = nextId++;
+    pending.set(id, {resolve, reject});
+    ws.send(JSON.stringify({id, method, params}));
+  });
+  ws.addEventListener('message', ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
+    } else if (msg.method === 'Target.targetCreated') {
+      // Every new tab or worker: (re)arm its context. Cheap, and it repairs
+      // an override some other CDP client dropped when it disconnected.
+      const ctx = msg.params.targetInfo.browserContextId;
+      if (ctx) armContexts([ctx]);
+    }
+  });
+  return {ws, send, pending};
+}
+
+// Arm the given contexts (or all isolated ones). Contexts not listed by
+// Target.getBrowserContexts are the default one — skipped. Runs one at a
+// time: a lease is acknowledged only after any arming already under way has
+// reached Chrome, so the keeper can never overwrite a command's override.
+let queue = Promise.resolve();
+function armContexts(only) {
+  queue = queue.then(() => armNow(only));
+  return queue;
+}
+async function armNow(only) {
+  if (!cdp) return;
+  try {
+    const {browserContextIds} = await cdp.send('Target.getBrowserContexts');
+    for (const id of [...armed]) if (!browserContextIds.includes(id)) armed.delete(id);
+    for (const ctx of only ?? browserContextIds) {
+      if (!browserContextIds.includes(ctx) || leases.get(ctx)) continue;
+      await cdp.send('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: DIR, browserContextId: ctx});
+      if (!armed.has(ctx)) log(`armed context ${ctx} -> ${DIR}`);
+      armed.add(ctx);
+    }
+  } catch (e) {
+    log(`arming failed: ${e.message}`);
+  }
+}
+
+function chromePortOpen() {
+  return new Promise(resolve => {
+    const s = net.connect({port: PORT, host: '127.0.0.1'});
+    s.once('connect', () => { s.destroy(); resolve(true); });
+    s.once('error', () => resolve(false));
+  });
+}
+
+let connecting = false;
+async function tick() {
+  if (cdp || connecting) return;
+  connecting = true;
+  try {
+    if (!(await chromePortOpen())) return;
+    const owner = portOwner();
+    if (owner !== null && owner !== process.getuid()) {
+      log(`port ${PORT} belongs to uid ${owner}, not to this user — not arming`);
+      return;
+    }
+    const {webSocketDebuggerUrl} = await fetch(`http://127.0.0.1:${PORT}/json/version`).then(r => r.json());
+    const c = connect(webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      c.ws.addEventListener('open', resolve, {once: true});
+      c.ws.addEventListener('error', () => reject(new Error('cannot connect')), {once: true});
+    });
+    c.ws.addEventListener('close', () => {
+      log('connection to Chrome closed — waiting for it to come back');
+      for (const p of c.pending.values()) p.reject(new Error('closed'));
+      cdp = null;
+      armed.clear();
+    });
+    cdp = c;
+    fs.mkdirSync(DIR, {recursive: true});
+    log(`connected to Chrome on ${PORT}; downloads of session windows go to ${DIR}`);
+    await cdp.send('Target.setDiscoverTargets', {discover: true});
+    await armContexts();
+  } catch (e) {
+    log(`connect failed: ${e.message}`);
+  } finally {
+    connecting = false;
+  }
+}
+
+// ---- control socket (singleton, version takeover, leases) ------------------
+
+function serve() {
+  const server = net.createServer(sock => {
+    let buf = '';
+    const myLeases = [];
+    sock.on('error', () => {});
+    sock.on('data', chunk => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        let msg; try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.op === 'hello') {
+          sock.write(JSON.stringify({version: VERSION, dir: DIR}) + '\n');
+        } else if (msg.op === 'quit') {
+          log(`replaced by version ${msg.version}`);
+          process.exit(0);
+        } else if (msg.op === 'lease' && typeof msg.context === 'string') {
+          leases.set(msg.context, (leases.get(msg.context) ?? 0) + 1);
+          armed.delete(msg.context);
+          myLeases.push(msg.context);
+          log(`lease on context ${msg.context} (chrome-shared-download)`);
+          queue.then(() => sock.write(JSON.stringify({ok: true, dir: DIR}) + '\n'));
+        }
+      }
+    });
+    sock.on('close', () => {
+      for (const ctx of myLeases) {
+        const n = (leases.get(ctx) ?? 1) - 1;
+        if (n > 0) leases.set(ctx, n); else leases.delete(ctx);
+      }
+      if (!myLeases.length) return;
+      log(`lease ended on ${[...new Set(myLeases)].join(', ')} — re-arming`);
+      setTimeout(() => armContexts([...new Set(myLeases)]), REARM_DELAY_MS);
+    });
+  });
+  return server;
+}
+
+function ask(op) {
+  return new Promise(resolve => {
+    const s = net.connect(SOCKET);
+    let buf = '';
+    const t = setTimeout(() => { s.destroy(); resolve(null); }, 2000);
+    s.on('error', () => { clearTimeout(t); resolve(null); });
+    s.on('data', d => {
+      buf += d;
+      if (buf.includes('\n')) { clearTimeout(t); s.end(); resolve(JSON.parse(buf.split('\n')[0])); }
+    });
+    s.on('connect', () => s.write(JSON.stringify(op) + '\n'));
+    s.on('close', () => { clearTimeout(t); resolve(null); });
+  });
+}
+
+async function listen(attempt = 0) {
+  const server = serve();
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(SOCKET, resolve);
+    });
+    return true;
+  } catch (e) {
+    if (e.code !== 'EADDRINUSE' || attempt > 5) throw e;
+  }
+  const other = await ask({op: 'hello', version: VERSION});
+  if (other && cmpVersion(VERSION, other.version) <= 0) return false; // same or newer runs
+  if (other) {
+    const s = net.connect(SOCKET);
+    s.on('error', () => {});
+    s.on('connect', () => s.end(JSON.stringify({op: 'quit', version: VERSION}) + '\n'));
+  }
+  await new Promise(r => setTimeout(r, 500));
+  return listen(attempt + 1);
+}
+
+if (!(await listen())) process.exit(0);
+log(`started (port ${PORT}, dir ${DIR})`);
+await tick();
+setInterval(tick, POLL_MS);

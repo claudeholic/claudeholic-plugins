@@ -39,11 +39,25 @@ the file's URL from the network log or the page and fetch it outside the
 browser (`curl`, `wget`, a script): where the site checks the session, cookies
 or the browser itself, that breaks or gets blocked.
 
-**But never click a download without arming it first.** Left to itself,
-Chrome decides where the file goes, and in this setup it can open the
-system "Save as" dialog on the user's screen. You cannot see or operate that
-dialog: the download hangs until the user deals with it. The dialog cannot
-be ruled out from the profile settings in advance, so arm every time.
+**Session windows never show the "Save as" dialog.** In an `isolatedContext`
+window Chrome would by default open the system "Save as" dialog on the user's
+screen — you cannot see or operate it, and it blocks the user. The plugin's
+download keeper (`chrome-download-keeper.mjs`, started with the MCP server)
+prevents that: every download in a session window is saved silently to
+`<user's download dir>/chrome-shared/` (e.g. `~/Pobrane/chrome-shared/` or
+`~/Downloads/chrome-shared/`; `CS_DOWNLOAD_DIR` overrides it) under the name the
+site gives — an existing file of that name there is overwritten. The shared
+main window (no `isolatedContext`) saves to the user's normal download folder
+without a dialog, like the user's own downloads.
+
+For a file you need, still **arm the download** (below): you get your own
+directory and the exact path of the finished file, instead of looking for it
+in a shared folder.
+
+**Data you collected yourself is not a download.** Do not save the results of
+`evaluate_script` by building a `Blob` and clicking an `<a download>` link in
+the page — return the data from the script and write the file with your own
+tools.
 
 ### Arm, click, collect
 
@@ -72,8 +86,8 @@ dialog, nothing left in the user's downloads folder (CDP
 Rules:
 
 - **The override lives only while the command runs.** After it exits, the
-  window is back to Chrome's own handling — and a click then may open the
-  dialog again. Re-arm before every further download.
+  window is back to the keeper's directory (`<download dir>/chrome-shared/`).
+  Re-arm before every further download you want in your own directory.
 - No `BEGIN` after a click → the click did not start a download (wrong
   button, the site is still preparing the file, a site popup). Look at the
   page; do not fetch the file another way.
@@ -94,9 +108,10 @@ Rules:
 - Do not check Chrome's `History` database to tell whether a download
   happened: Chrome keeps it in memory and the file on disk lags hours behind.
 
-If a download was clicked without arming and the user reports a dialog, tell
-them which file it is for and let them decide (save or cancel). Do not click
-again.
+If the user still reports a "Save as" dialog from the shared browser (the
+keeper not running — check `~/.cache/chrome-devtools-mcp/chrome-shared.log`
+for `[download-keeper`), tell them which file it is for and let them decide
+(save or cancel). Do not click again; arm with `chrome-shared-download`.
 
 ## Tabs numbered for the user
 

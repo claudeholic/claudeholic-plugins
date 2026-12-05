@@ -157,6 +157,13 @@ if ! (exec 3<>/dev/tcp/127.0.0.1/$PROXY_PORT) 2>/dev/null; then
     >>"${HOME}/.cache/chrome-devtools-mcp/chrome-shared.log" 2>&1 </dev/null &
 fi
 
+# Download keeper: keeps the "Save as" dialog out of every session window
+# (see bin/chrome-download-keeper.mjs). Started on every session start; it is
+# a singleton (an older running version is replaced, an equal or newer one
+# makes this copy exit at once). It never starts Chrome itself.
+setsid node "$SCRIPT_DIR/chrome-download-keeper.mjs" \
+  >>"${HOME}/.cache/chrome-devtools-mcp/chrome-shared.log" 2>&1 </dev/null &
+
 # Bootstrap: no engine installed yet, so install one before serving anything.
 if [ ! -f "${CURRENT}/${ENTRY}" ]; then
   if acquire_lock 300; then
