@@ -1,0 +1,51 @@
+<!doctype html>
+<!--
+  SPDX-License-Identifier: GPL-3.0-only
+  chrome-shared window anchor. The first tab of a window that one Claude Code session (and its
+  agents) works in. It holds the window open while they work, and the plugin's script
+  (chrome-shared-window) finds the window again by this page's URL: the query string carries the
+  anchor id, the mode, and the session that opened the window. Nothing here is sent anywhere —
+  the page only shows its own query string.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>chrome-shared window</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.3rem; margin-bottom: .3rem; }
+  p.lead { margin-top: 0; opacity: .8; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1.2rem; }
+  th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); vertical-align: top; }
+  th { width: 11rem; font-weight: 600; }
+  td { font-family: ui-monospace, monospace; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>Claude agents work in this window</h1>
+<p class="lead">Do not close this tab while they work: it marks the window as theirs. The session that opened it closes it when the work is done.</p>
+<table id="info">
+  <tr><th>Anchor</th><td id="anchor">-</td></tr>
+  <tr><th>Mode</th><td id="mode">-</td></tr>
+  <tr><th>Session name</th><td id="name">-</td></tr>
+  <tr><th>Session id</th><td id="session">-</td></tr>
+  <tr><th>Claude process (PID)</th><td id="pid">-</td></tr>
+  <tr><th>Working directory</th><td id="cwd">-</td></tr>
+  <tr><th>Opened</th><td id="opened">-</td></tr>
+</table>
+<script>
+  const q = new URLSearchParams(location.search);
+  for (const k of ['anchor', 'session', 'pid', 'name', 'cwd', 'opened']) {
+    const v = q.get(k);
+    if (v) document.getElementById(k).textContent = v;
+  }
+  const mode = q.get('mode');
+  document.getElementById('mode').textContent = mode === 'isolated'
+    ? 'isolated — a browser context of its own, without your logins'
+    : 'shared — your signed-in profile, a window of its own';
+  const who = q.get('name') || (q.get('session') || '').slice(0, 8) || 'a Claude session';
+  document.title = `chrome-shared window ${q.get('anchor') || ''} — ${who}`;
+</script>
+</body>
+</html>

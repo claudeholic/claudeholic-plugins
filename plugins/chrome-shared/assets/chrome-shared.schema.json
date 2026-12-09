@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/claudeholic/claudeholic-plugins/master/plugins/chrome-shared/assets/chrome-shared.schema.json",
+  "title": "chrome-shared.config.json",
+  "description": "How chrome-shared works for a user or a project. The same format at two levels, both optional: the user file (~/.claude/chrome-shared.config.json, the default for every project; env CS_USER_CONFIG overrides the path) and the project file (chrome-shared.config.json in the project directory, found walking up from the working directory, stopping below the home directory). The effective setting is built field by field: the plugin's defaults, then every field the user file sets, then every field the project file sets. A file with errors is reported and not used. Check with: chrome-shared-config.",
+  "type": "object",
+  "required": [
+    "version",
+    "chrome_shared_version"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "description": "Format version of this file (added in chrome-shared 1.8.0)."
+    },
+    "chrome_shared_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "The chrome-shared version this file was written for. chrome-shared-config warns when it is newer than the installed plugin and notes when it is older."
+    },
+    "window": {
+      "type": "object",
+      "description": "The window a Claude session and its agents work in. The main session opens it with `chrome-shared-window open` and hands its anchor id to every agent.",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "shared",
+            "isolated"
+          ],
+          "default": "shared",
+          "description": "shared — one window per session in the shared, signed-in profile (the user's logins), separate from the user's own windows; all agents of the session work in it. isolated — one window per session in a browser context of its own: a fresh cookie jar, no saved logins (like incognito), e.g. for testing a web app logged out or as a different user. Either way, the session can still open an extra window in the other mode for one task (chrome-shared-window open --new --isolated / --shared)."
+        }
+      }
+    }
+  }
+}
