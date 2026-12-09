@@ -14,32 +14,31 @@
 <link rel="icon" type="image/svg+xml" href="chrome-shared-anchor-favicon.svg">
 <style>
   :root { color-scheme: light dark; }
-  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
-  header { display: flex; align-items: center; gap: 1.6rem; }
-  figure { margin: 0; flex: none; text-align: center; }
-  figure img { display: block; width: 9rem; height: 9rem; }
-  figcaption { margin-top: .3rem; font-size: .85rem; font-weight: 600; letter-spacing: .02em; opacity: .75; }
+  body { font: 15px/1.5 system-ui, sans-serif; width: 46rem; max-width: calc(100% - 2rem); margin: 2rem auto; padding: 0 1rem; }
+  .page { position: relative; display: grid; grid-template-columns: 200px 1fr; column-gap: 36px; }
+  .top { position: absolute; left: 0; top: 0; width: 736px; height: 130px; overflow: visible; }
+  .left { display: flex; flex-direction: column; align-items: center; padding-top: 130px; }
+  .chain { flex: 1; width: 17px; min-height: 35px; margin-bottom: -7px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 17 35' preserveAspectRatio='none'%3E%3Crect x='5.25' y='-11.5' width='6.5' height='23' rx='3.25' fill='%23777b80'/%3E%3Crect x='5.25' y='23.5' width='6.5' height='23' rx='3.25' fill='%23777b80'/%3E%3Crect x='2.75' y='5.25' width='11.5' height='24.5' rx='5.75' fill='none' stroke='%23777b80' stroke-width='5.5'/%3E%3C/svg%3E") center top / 17px 35px repeat-y; background-repeat: no-repeat round; }
+  .anchor { display: block; flex: none; position: relative; }
   h1 { font-size: 1.3rem; margin: 0 0 .3rem; }
-  @media (max-width: 30rem) { header { flex-direction: column; align-items: flex-start; } }
-  p.lead { margin-top: 0; opacity: .8; }
-  table { border-collapse: collapse; width: 100%; margin-top: 1.2rem; }
+  p.lead { margin: 0; opacity: .8; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1.4rem; }
   th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); vertical-align: top; }
-  th { width: 11rem; font-weight: 600; }
+  th { width: 10rem; font-weight: 600; }
   td { font-family: ui-monospace, monospace; word-break: break-all; }
 </style>
 </head>
 <body>
-<header>
-  <figure>
-    <img src="chrome-shared-anchor-logo.svg" alt="An anchor on a chain">
-    <figcaption>chrome-shared anchor</figcaption>
-  </figure>
-  <div>
+<div class="page">
+  <svg class="top" viewBox="0 0 736 130" role="img" aria-label="chrome-shared anchor"><rect x="-11.5" y="-3.2" width="23.0" height="6.5" rx="3.2" fill="#777b80" transform="translate(100.0,130.0) rotate(-89.4)"/><rect x="-12.2" y="-5.8" width="24.5" height="11.5" rx="5.8" fill="none" stroke="#777b80" stroke-width="5.5" transform="translate(102.8,112.6) rotate(-71.2)"/><rect x="-11.5" y="-3.2" width="23.0" height="6.5" rx="3.2" fill="#777b80" transform="translate(111.1,97.4) rotate(-51.3)"/><rect x="-12.2" y="-5.8" width="24.5" height="11.5" rx="5.8" fill="none" stroke="#777b80" stroke-width="5.5" transform="translate(124.0,85.4) rotate(-35.7)"/><rect x="-11.5" y="-3.2" width="23.0" height="6.5" rx="3.2" fill="#777b80" transform="translate(138.8,76.8) rotate(-25.9)"/><path id="tor" d="M100.0,130.0 C100.0,84 150,60 260,52 C420,40 560,50 734,78" fill="none"/><text font-family="system-ui, sans-serif" font-weight="800" font-size="50" fill="none" stroke="#777b80" stroke-width="2.6" stroke-linejoin="round" dominant-baseline="central"><textPath href="#tor" startOffset="86" textLength="581" lengthAdjust="spacingAndGlyphs">chrome-shared anchor</textPath></text></svg>
+  <div class="left">
+    <div class="chain"></div>
+    <svg class="anchor" viewBox="56 14 400 480" width="200" height="240" aria-hidden="true"><g fill="#777b80"><circle cx="255.8" cy="58" r="31" fill="none" stroke="#777b80" stroke-width="22"/><rect x="143.8" y="120" width="224" height="30" rx="15"/><path d="M236.8,88 L274.8,88 L268.8,420.3 L242.8,420.3 Z"/></g><path d="M355.8,410.1 L439.5,340.0 L451.4,318.6 L441.2,291.9 L420.2,287.5 L407.3,293.8 L366.1,322.6 L300.3,376.8 L293.7,381.1 L289.7,380.2 L329.6,287.2 L347.1,242.0 L340.4,225.9 L330.3,217.8 L313.2,224.1 L300.9,241.0 L254.2,386.3 L250.8,386.1 L248.9,363.2 L226.2,275.5 L209.6,193.4 L201.9,184.1 L183.5,177.6 L175.0,178.1 L154.9,195.8 L154.3,222.9 L180.7,304.0 L198.5,364.5 L197.9,367.5 L194.2,367.9 L100.0,256.3 L77.7,249.6 L62.1,260.8 L60.6,281.3 L66.6,293.5 L101.8,332.7 L184.7,419.6 L255.8,494.0 Z" fill="#D87756"/></svg>
+  </div>
+  <div class="right" style="padding-top:122px">
     <h1>Claude agents work in this window</h1>
     <p class="lead">Do not close this tab while they work: it marks the window as theirs. The session that opened it closes it when the work is done.</p>
-  </div>
-</header>
-<table id="info">
+    <table id="info">
   <tr><th>Anchor</th><td id="anchor">-</td></tr>
   <tr><th>Mode</th><td id="mode">-</td></tr>
   <tr><th>Session name</th><td id="name">-</td></tr>
@@ -48,6 +47,8 @@
   <tr><th>Working directory</th><td id="cwd">-</td></tr>
   <tr><th>Opened</th><td id="opened">-</td></tr>
 </table>
+  </div>
+</div>
 <script>
   const q = new URLSearchParams(location.search);
   for (const k of ['anchor', 'session', 'pid', 'name', 'cwd', 'opened']) {
