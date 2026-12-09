@@ -80,6 +80,9 @@ function fakeBrowser({ extension = true, userWindow = 1, navError = null } = {})
 test('tabNumber, validAnchorId, shortSession', () => {
   assert.equal(tabNumber('[12] Example'), 12);
   assert.equal(tabNumber('Example [12]'), null);
+  assert.equal(tabNumber('[12]'), 12, 'a page without a title of its own');
+  assert.equal(tabNumber('[12] '), 12);
+  assert.equal(tabNumber('[12]x'), null);
   assert.ok(validAnchorId('db71c497-1'));
   assert.ok(!validAnchorId('a b'));
   assert.ok(!validAnchorId('x'));

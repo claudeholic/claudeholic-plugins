@@ -1,6 +1,6 @@
 ---
 name: chrome-shared-domyslnie
-description: "MANDATORY before using any Chrome MCP. Usage rules for the shared Chrome MCP (one browser, window-per-session), including how to download files through it. Some sites block Chrome launched with automation flags (CAPTCHA, anti-bot) — this plugin's browser avoids that. DO NOT use any other Chrome automation without reading this skill first."
+description: "MANDATORY before using any Chrome MCP. Usage rules for the shared Chrome MCP: one browser, one anchored window per session shared by all its agents (agents without an anchor ask their session for one), tabs opened and closed with chrome-shared-window, file downloads. Some sites block Chrome launched with automation flags (CAPTCHA, anti-bot) — this plugin's browser avoids that. DO NOT use any other Chrome automation without reading this skill first."
 ---
 
 # Chrome MCP — shared browser
@@ -22,13 +22,171 @@ Run `ToolSearch` with query `"select:mcp__plugin_chrome-shared_browser__list_pag
 
 ## Usage rules (shared browser)
 
-All Claude sessions share ONE Chrome instance, started lazily by the plugin. To keep sessions from interfering with each other:
+All Claude sessions on this computer share ONE Chrome, started lazily by the plugin, and it is
+also the user's browser: their own windows and logins are in it. Every session works in **its own
+window, marked by an anchor tab**, and all agents of that session work in that one window, each
+in tabs it opened itself.
 
-1. **Default: open pages with `isolatedContext`.** On the first `new_page` of the session, pass `isolatedContext` set to a short stable name for this session (e.g. the project or task name, like `"mostownia-testy"`). Reuse the SAME name for every subsequent `new_page` in this session. Effect: the session gets its own separate Chrome window, and its pages group as tabs inside that window.
-2. **Exception — logged-in sites.** An isolated context has a fresh cookie jar (like incognito): no saved logins. When the task needs the shared profile's saved logins (e.g. LinkedIn, claude.ai), open that page WITHOUT `isolatedContext` — it becomes a tab in the shared main window. Go back to the isolated context for everything else.
-3. **Never kill or restart Chrome** because it is "already running" or "busy" — it is shared by other sessions on purpose. If tools misbehave, report the problem instead of killing the browser.
-4. Only interact with pages you opened yourself (your `pageId`s), unless the user explicitly asks about another page.
-5. **First `tools/call` may be slow.** The shared engine starts lazily and shuts down after idle periods. If a call takes longer than usual, the engine is waking up — wait, don't retry or report an error.
+- The **anchor** is the first tab of the window (`chrome-shared window <ID> — <session name>`).
+  It records which session opened the window: session id, session name, Claude process PID and
+  working directory. The anchor id (`<ID>`, e.g. `db71c497-1`) is how everybody finds the window
+  again — the session, its agents, and the scripts.
+- Tabs are opened and closed with **`chrome-shared-window`** (in this plugin's `bin/`, on `PATH`;
+  run it with Bash). Everything else — reading, clicking, typing, navigating inside a tab — is done
+  with the MCP browser tools, on the `pageId` of a tab you opened.
+- **Never call `new_page`.** Without `isolatedContext` it puts the tab into the user's own window;
+  with it, the window is tied to a name the engine forgets when it restarts after idling (the next
+  `new_page` with the same name opens a new, empty window and the old one is orphaned).
+
+### First: do you have an anchor?
+
+Before your first browser tool call and before any `chrome-shared-window` command, answer two
+questions:
+
+1. **Does your task contain a line `chrome-shared anchor: <ID>`?** Yes → you are an agent with an
+   anchor: follow "If you are an agent", from step 3.
+2. **No anchor — who gave you your task?**
+   - **Another Claude session or agent** (you were started with the Agent/Task tool, a coordinator
+     or a skill gave you a task prompt; you are not talking with the user directly) → you are an
+     **agent without an anchor**: STOP at step 2 below. Do not run `chrome-shared-window open`,
+     not even "just to see": `open` belongs to the main session, and an agent that runs it ends up
+     in a window nobody gave it.
+   - **The user, directly in this conversation** → you are the **main session**: follow "If you
+     are the main session".
+
+### If you are an agent
+
+1. Your anchor is the line `chrome-shared anchor: <ID>` in your task.
+2. **No anchor → open nothing and ask for one.** Do not call any browser tool and do not run
+   `chrome-shared-window` at all. Stop and send the session that started you this request, as
+   your whole final answer (it reaches that session, which resumes you with the anchor — until
+   then you are waiting):
+
+   ```text
+   CHROME-SHARED ANCHOR REQUEST: following the rules of the chrome-shared plugin, I need a window
+   anchor before I use the shared browser, and my task gives none. Please run
+   `chrome-shared-window open` and send me the line `chrome-shared anchor: <ID>`. I have opened
+   nothing and I am waiting.
+   ```
+
+   If your task names another way to reach that session (e.g. a SendMessage recipient), send the
+   same text that way and wait for the answer.
+3. **Open a tab** in your window:
+
+   ```bash
+   chrome-shared-window tab --anchor <ID> --url https://example.com/
+   ```
+
+   It prints `[N] | URL` (one line per `--url`), the tab opened in the background, already loaded.
+   An `error:` line means the page could not load; that tab is closed again — nothing to clean up.
+4. **Get its `pageId`:** call `list_pages` and take the line whose title starts with `[N] ` — the
+   number before the colon is the `pageId` (e.g. `44: [1324] Example Domain` → `pageId` 44). Pass
+   that `pageId` explicitly to every tool call. When the script warned that the title has no `[N]`
+   yet (a slow page), take the line with your URL, or run `chrome-shared-window tabs` again.
+5. **Work only in tabs you opened yourself.** `list_pages` shows every tab of the browser — the
+   user's, other sessions', other agents' of your session. Never use a `pageId` you did not get in
+   step 4, and never rely on the `[selected]` page: the selection is one for the whole browser and
+   moves when anyone opens or closes a tab (an agent once worked for 15 minutes in a stranger's
+   signed-in tab that way). If a `pageId` stops working, open a new tab (step 3); do not pick
+   another page from the list.
+6. **Navigating inside your tab** (`navigate_page`, clicks) is fine — the tab stays in your window.
+   Need another page at the same time? Open another tab (step 3).
+7. **Close your tabs when you are done**, unless your task says to leave them open:
+
+   ```bash
+   chrome-shared-window close-tab --anchor <ID> --tab N --tab M
+   ```
+
+   `N` is the number from `[N]` in the tab title (the one `tab` printed), not the `pageId`. It
+   refuses tabs outside your window and the anchor. In your final report, list the `[N]` of
+   every tab you left open, and why.
+8. `chrome-shared-window tabs --anchor <ID>` lists your window's tabs (`[N]`, URL, title) when you
+   need to check what is open. Never close the anchor, other agents' tabs or the window (`close`).
+9. `no window with anchor <ID> is open` (exit 3) → the window was closed or the browser restarted.
+   Stop and send the request from step 2 again. Do not open a window yourself.
+
+### If you are the main session
+
+1. **Open the window** before you or any agent needs the browser:
+
+   ```bash
+   chrome-shared-window open
+   ```
+
+   It prints `anchor: <ID>` and the mode. Running it again returns the same window: one per session.
+   The window opens behind the user's window and does not take the focus.
+2. **Give every agent that may use the browser the anchor** in its prompt, as this exact line,
+   together with the instruction to follow this skill:
+
+   ```
+   chrome-shared anchor: <ID>
+   Use the browser only as the chrome-shared:chrome-shared-default skill says.
+   ```
+
+   **By default every agent gets the same anchor**: they all work in the one window, each in its
+   own tabs. Do not give agents windows of their own "to keep them apart" — tabs keep them apart.
+3. **Exception — a separate isolated window**, only when it is necessary, e.g. logins would cross:
+   two accounts of the same site at once, a test that must run logged out or as another user, a
+   site that must not see the user's logins.
+
+   ```bash
+   chrome-shared-window open --new --isolated
+   ```
+
+   It is a window with a new anchor of its own, in a browser context of its own (fresh cookie jar,
+   no saved logins, like incognito). Give that anchor only to the agents of that part of the task.
+   (`--new --shared` gives a further window in the signed-in profile, for a project whose config
+   makes isolated the default.)
+4. **Answer anchor requests.** An agent that ends with `CHROME-SHARED ANCHOR REQUEST` has opened
+   nothing and is waiting: run `open` (or pick the anchor it should have) and resume that agent
+   (SendMessage to it) with the line `chrome-shared anchor: <ID>`.
+5. **You use the browser the same way** as an agent: `tab --anchor <ID>`, `list_pages`, your own
+   `pageId`s, `close-tab`.
+6. **At the end, clean up.** Decide whether anything must stay open — sometimes the task is to find
+   pages and leave them open for the user. Check with `chrome-shared-window tabs --anchor <ID>`, then:
+
+   ```bash
+   chrome-shared-window close --anchor <ID>                 # everything, the anchor last
+   chrome-shared-window close --anchor <ID> --keep 12,15    # keep [12] and [15] (the anchor stays too)
+   ```
+
+   Do this for every window of the session (`chrome-shared-window list` shows them), and tell the
+   user which `[N]` you left open. Windows of other sessions (`list --all`, with their session
+   name and directory) are not yours to close — tell the user about them instead.
+
+### Mode — chrome-shared.config.json
+
+`open` takes the mode of the session's window from the config:
+
+- `shared` (the default) — a window of its own in the shared, signed-in profile: the user's
+  logins (LinkedIn, claude.ai, …) work there. Not the user's own window.
+- `isolated` — a window in a browser context of its own: no logins, no cookies of the user.
+
+Two files of the same format, both optional: the user's default
+`~/.claude/chrome-shared.config.json` and the project's `chrome-shared.config.json` (the nearest
+one above the working directory), which wins field by field. `chrome-shared-config` shows the
+effective setting and checks both files; `chrome-shared-config init --project --mode isolated`
+creates a project file. Example:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/claudeholic/claudeholic-plugins/master/plugins/chrome-shared/assets/chrome-shared.schema.json",
+  "version": 1,
+  "chrome_shared_version": "1.8.0",
+  "window": { "mode": "isolated" }
+}
+```
+
+A file with errors stops `open` (exit 2) with the reason — fix it, or pass `--shared` /
+`--isolated` for this once.
+
+### Always
+
+- **Never kill or restart Chrome** because it is "already running" or "busy" — other sessions and
+  the user use it. If tools misbehave, report the problem instead.
+- Do not touch tabs or windows you did not open, unless the user explicitly asks about one.
+- **The first call may be slow.** The shared engine starts lazily and sleeps after idle periods;
+  `chrome-shared-window` wakes the browser itself if needed. Wait, don't retry or report an error.
 
 ## Downloading files
 
@@ -39,16 +197,16 @@ the file's URL from the network log or the page and fetch it outside the
 browser (`curl`, `wget`, a script): where the site checks the session, cookies
 or the browser itself, that breaks or gets blocked.
 
-**Session windows never show the "Save as" dialog.** In an `isolatedContext`
-window Chrome would by default open the system "Save as" dialog on the user's
-screen — you cannot see or operate it, and it blocks the user. The plugin's
+**Session windows never show the "Save as" dialog.** In an isolated window
+(`open --isolated`, or an older `isolatedContext` window) Chrome would by
+default open the system "Save as" dialog on the user's screen — you cannot see or operate it, and it blocks the user. The plugin's
 download keeper (`chrome-download-keeper.mjs`, started with the MCP server)
-prevents that: every download in a session window is saved silently to
+prevents that: every download in an isolated window is saved silently to
 `<user's download dir>/chrome-shared/` (e.g. `~/Pobrane/chrome-shared/` or
 `~/Downloads/chrome-shared/`; `CS_DOWNLOAD_DIR` overrides it) under the name the
-site gives — an existing file of that name there is overwritten. The shared
-main window (no `isolatedContext`) saves to the user's normal download folder
-without a dialog, like the user's own downloads.
+site gives — an existing file of that name there is overwritten. A window in
+the shared profile (mode `shared`, the default) saves to the user's normal
+download folder without a dialog, like the user's own downloads.
 
 For a file you need, still **arm the download** (below): you get your own
 directory and the exact path of the finished file, instead of looking for it
@@ -98,10 +256,10 @@ Rules:
   it.
 - A file of the same name in the target directory is overwritten. Use a fresh
   directory per task.
-- `READY context=default` plus a `WARNING`: your tab is in the shared main
-  window (no `isolatedContext`), so while the command runs, the user's own
-  downloads in that window go to your directory too. Keep that window short;
-  prefer an `isolatedContext` for downloads.
+- `READY context=default` plus a `WARNING`: your tab is in the shared profile
+  (a `shared` window), so while the command runs, the user's own downloads go
+  to your directory too. Keep that time short; when a download does not need
+  the user's logins, an isolated window (ask the main session) avoids this.
 - In the network log the file request shows as `net::ERR_ABORTED`. That
   means "handed over to the download manager", NOT "failed". Do not download
   again.
@@ -125,7 +283,7 @@ a tab.
 | | assigned by | scope | visible to user |
 |---|---|---|---|
 | `[N]` in the title | the browser extension | one per tab, whole browser | yes |
-| `pageId` | the MCP server | per Claude session | no |
+| `pageId` | the MCP engine | one counter for all sessions and agents | no |
 
 When the user says "tab [7]", "karta [7]" or similar:
 
@@ -141,5 +299,5 @@ after a tab is closed. So a number the user mentions keeps pointing at the same
 tab for as long as it is open.
 
 Every tab is numbered from one shared counter — the user's own tabs, and the
-pages you open, including those in an `isolatedContext`. So you can also point
+pages you open, including those in isolated windows. So you can also point
 the user at your own work: "I opened it as tab [12]".

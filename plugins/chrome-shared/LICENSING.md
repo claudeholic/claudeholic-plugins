@@ -11,6 +11,11 @@ the GNU General Public License v3.0 — see `LICENSE-GPL-3.0`:
 - `bin/chrome-lazy-proxy.mjs`
 - `bin/chrome-mux-server.mjs`
 - `bin/chrome-mux-stub.mjs`
+- `bin/chrome-shared-window`
+- `bin/chrome-shared-config`
+- `lib/`
+- `assets/`
+- `tests/`
 - `extension/tab-numbers/`
 - `skills/chrome-shared-default/`
 - `README.md`

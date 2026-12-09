@@ -41,7 +41,8 @@ const EXTENSION_NAME = /^Tab Numbers/;
 
 /** The [N] the plugin's extension puts in front of a tab title; null when there is none. */
 export function tabNumber(title) {
-  const m = /^\[(\d+)\] /.exec(String(title ?? ''));
+  // "[N] title", or just "[N]" for a page without a title of its own.
+  const m = /^\[(\d+)\](?: |$)/.exec(String(title ?? '').trimEnd());
   return m ? Number(m[1]) : null;
 }
 
@@ -266,7 +267,7 @@ export async function closeTabs(d, win, { tabs = [], targets = [] }) {
     ...targets.map((id) => ({ key: id, match: (t) => t.target_id === id }))];
   for (const w of wanted) {
     const t = inside.find(w.match);
-    if (!t) { refused.push({ key: w.key, reason: `not a tab of the window of anchor ${win.anchor.id}` }); continue; }
+    if (!t) { refused.push({ key: w.key, reason: `not a tab of the window of anchor ${win.anchor.id} (N is the [N] at the start of the tab title, not a pageId)` }); continue; }
     if (t.anchor) { refused.push({ key: w.key, reason: 'that is the anchor — the session closes it with `close`' }); continue; }
     await d.close(t.target_id);
     closed.push({ key: w.key, url: t.url });

@@ -145,6 +145,9 @@ async function run() {
       `session: ${session.name ?? '?'} (${session.id}${session.pid ? `, pid ${session.pid}` : ''}), dir ${session.cwd}`,
       ...(w.warnings ?? []).map((x) => `warning: ${x}`),
       '',
+      'open is for the main session (the one the user talks to). An agent started without an anchor does not run it:',
+      'it asks the session that started it (CHROME-SHARED ANCHOR REQUEST, chrome-shared-default skill).',
+      '',
       'Put this line into the prompt of every agent that may use the browser:',
       `  chrome-shared anchor: ${a.id}`,
     ]);
