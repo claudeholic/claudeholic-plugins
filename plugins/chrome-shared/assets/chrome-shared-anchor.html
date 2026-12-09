@@ -11,10 +11,16 @@
 <head>
 <meta charset="utf-8">
 <title>chrome-shared window</title>
+<link rel="icon" type="image/svg+xml" href="chrome-shared-anchor-favicon.svg">
 <style>
   :root { color-scheme: light dark; }
   body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.3rem; margin-bottom: .3rem; }
+  header { display: flex; align-items: center; gap: 1.6rem; }
+  figure { margin: 0; flex: none; text-align: center; }
+  figure img { display: block; width: 9rem; height: 9rem; }
+  figcaption { margin-top: .3rem; font-size: .85rem; font-weight: 600; letter-spacing: .02em; opacity: .75; }
+  h1 { font-size: 1.3rem; margin: 0 0 .3rem; }
+  @media (max-width: 30rem) { header { flex-direction: column; align-items: flex-start; } }
   p.lead { margin-top: 0; opacity: .8; }
   table { border-collapse: collapse; width: 100%; margin-top: 1.2rem; }
   th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); vertical-align: top; }
@@ -23,8 +29,16 @@
 </style>
 </head>
 <body>
-<h1>Claude agents work in this window</h1>
-<p class="lead">Do not close this tab while they work: it marks the window as theirs. The session that opened it closes it when the work is done.</p>
+<header>
+  <figure>
+    <img src="chrome-shared-anchor-logo.svg" alt="An anchor on a chain">
+    <figcaption>chrome-shared anchor</figcaption>
+  </figure>
+  <div>
+    <h1>Claude agents work in this window</h1>
+    <p class="lead">Do not close this tab while they work: it marks the window as theirs. The session that opened it closes it when the work is done.</p>
+  </div>
+</header>
 <table id="info">
   <tr><th>Anchor</th><td id="anchor">-</td></tr>
   <tr><th>Mode</th><td id="mode">-</td></tr>
