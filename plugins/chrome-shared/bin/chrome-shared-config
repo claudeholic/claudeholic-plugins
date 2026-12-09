@@ -9,7 +9,9 @@
  * Two files, one format (assets/chrome-shared.schema.json): the user file
  * ~/.claude/chrome-shared.config.json and the project file chrome-shared.config.json (the nearest
  * one walking up from the working directory). Field by field, the project file wins over the user
- * file, the user file over the defaults. See lib/cs-config.mjs.
+ * file, the user file over the defaults. See lib/cs-config.mjs. With no config at all, check
+ * first writes the user file with the defaults and the plugin's version (so does
+ * chrome-shared-window open); the project file is never created automatically.
  *
  * init writes a new file (the user one, or the project one in the working directory) with the
  * plugin's version; an existing file is left alone unless --force.
@@ -18,7 +20,7 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { loadConfig, userConfigPath, newConfig, pluginVersion, MODES, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
+import { loadConfig, ensureUserConfig, userConfigPath, newConfig, pluginVersion, MODES, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
 import { sessionInfo } from '../lib/cs-session.mjs';
 
 function usage(msg) {
@@ -58,13 +60,16 @@ if (cmd === 'init') {
 }
 
 const session = sessionInfo();
+const made = ensureUserConfig({ sessionCwd: session.cwd });
 const c = loadConfig({ sessionCwd: session.cwd });
 if (opt.json) {
-  console.log(JSON.stringify({ settings: c.settings, origin: c.origin, plugin: c.plugin,
-    sources: c.sources.map(({ data, ...s }) => s), errors: c.errors }, null, 1));
+  console.log(JSON.stringify({ settings: c.settings, origin: c.origin, plugin: c.plugin, created: made.created ? made.path : null,
+    create_error: made.error, sources: c.sources.map(({ data, ...s }) => s), errors: c.errors }, null, 1));
   process.exit(c.errors.length ? 1 : 0);
 }
 console.log(`chrome-shared-config — plugin ${c.plugin ?? '?'}, schema ${SCHEMA_PATH}`);
+if (made.created) console.log(`\nno config yet — wrote ${made.path} with the defaults (window.mode: shared)`);
+else if (made.error) console.log(`\nWARNING  could not write ${made.path} (${made.error}) — the defaults apply`);
 for (const s of c.sources) {
   console.log(`\n${s.level} file: ${s.path ?? `(none — no ${PROJECT_FILE} walking up from ${process.cwd()})`}${s.path && !s.exists ? ' (not there)' : ''}`);
   for (const e of s.errors) console.log(`  ERROR    ${e}`);

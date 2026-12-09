@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/claudeholic/claudeholic-plugins/master/plugins/chrome-shared/assets/chrome-shared.schema.json",
   "title": "chrome-shared.config.json",
-  "description": "How chrome-shared works for a user or a project. The same format at two levels, both optional: the user file (~/.claude/chrome-shared.config.json, the default for every project; env CS_USER_CONFIG overrides the path) and the project file (chrome-shared.config.json in the project directory, found walking up from the working directory, stopping below the home directory). The effective setting is built field by field: the plugin's defaults, then every field the user file sets, then every field the project file sets. A file with errors is reported and not used. Check with: chrome-shared-config.",
+  "description": "How chrome-shared works for a user or a project. The same format at two levels: the user file (~/.claude/chrome-shared.config.json, the default for every project; env CS_USER_CONFIG overrides the path; written with the defaults and the plugin's version on first use when there is no config at all) and the project file (optional, never created automatically; chrome-shared.config.json in the project directory, found walking up from the working directory, stopping below the home directory). The effective setting is built field by field: the plugin's defaults, then every field the user file sets, then every field the project file sets. A file with errors is reported and not used. Check with: chrome-shared-config.",
   "type": "object",
   "required": [
     "version",

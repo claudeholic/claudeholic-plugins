@@ -27,12 +27,12 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 
 ### Config files
 
-The window mode is set in `chrome-shared.config.json` (format: `assets/chrome-shared.schema.json`). Two files of the same format, both optional:
+The window mode is set in `chrome-shared.config.json` (format: `assets/chrome-shared.schema.json`). Two files of the same format:
 
 | File | Scope |
 |---|---|
-| `~/.claude/chrome-shared.config.json` (env `CS_USER_CONFIG` overrides the path) | the user's default for every project |
-| `chrome-shared.config.json` in the project (the nearest one walking up from the working directory, not the home directory itself) | one project; wins over the user file field by field |
+| `~/.claude/chrome-shared.config.json` (env `CS_USER_CONFIG` overrides the path) | the user's default for every project; written with the defaults and the plugin version on first use (`chrome-shared-window open` or `chrome-shared-config`) when there is no config at all |
+| `chrome-shared.config.json` in the project (the nearest one walking up from the working directory, not the home directory itself) | one project, optional (never created automatically); wins over the user file field by field |
 
 ```json
 {

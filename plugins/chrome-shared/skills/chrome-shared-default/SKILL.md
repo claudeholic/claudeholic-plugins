@@ -163,9 +163,10 @@ questions:
   logins (LinkedIn, claude.ai, …) work there. Not the user's own window.
 - `isolated` — a window in a browser context of its own: no logins, no cookies of the user.
 
-Two files of the same format, both optional: the user's default
-`~/.claude/chrome-shared.config.json` and the project's `chrome-shared.config.json` (the nearest
-one above the working directory), which wins field by field. `chrome-shared-config` shows the
+Two files of the same format: the user's default `~/.claude/chrome-shared.config.json` (written
+with the defaults on first use, when there is no config at all) and the optional project file
+`chrome-shared.config.json` (the nearest one above the working directory; never created
+automatically), which wins field by field. `chrome-shared-config` shows the
 effective setting and checks both files; `chrome-shared-config init --project --mode isolated`
 creates a project file. Example:
 

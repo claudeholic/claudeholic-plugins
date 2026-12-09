@@ -19,7 +19,7 @@
 import { findSharedBrowser, navigableUrl } from '../lib/cs-cdp.mjs';
 import * as W from '../lib/cs-window.mjs';
 import { sessionInfo, shortSession } from '../lib/cs-session.mjs';
-import { loadConfig } from '../lib/cs-config.mjs';
+import { loadConfig, ensureUserConfig } from '../lib/cs-config.mjs';
 
 const ASK = 'Ask the session that started you for an anchor (see the chrome-shared-default skill); do not open a window yourself.';
 
@@ -89,6 +89,9 @@ if (cmd === 'open') {
     console.error('chrome-shared-window: CLAUDE_CODE_SESSION_ID is not set — run open from a Claude Code session (Bash tool)');
     process.exit(2);
   }
+  const made = ensureUserConfig({ sessionCwd: session.cwd });
+  if (made.created) console.error(`chrome-shared-window: no config yet — wrote ${made.path} with the defaults (window.mode: shared); edit it, or add a project file (chrome-shared-config)`);
+  else if (made.error) console.error(`chrome-shared-window: warning: could not write ${made.path} (${made.error}) — using the defaults`);
   config = loadConfig({ sessionCwd: session.cwd, flags: { mode: opt.mode } });
   if (config.errors.length) {
     for (const e of config.errors) console.error(`chrome-shared-window: ${e}`);

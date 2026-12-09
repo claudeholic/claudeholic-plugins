@@ -3,17 +3,21 @@
 // reported and not used; the schema and the hand-written checks agree on the fields.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  checkConfig, loadConfig, findProjectConfig, compareVersions, newConfig, pluginVersion,
+  checkConfig, loadConfig, findProjectConfig, compareVersions, newConfig, pluginVersion, ensureUserConfig,
   PROJECT_FILE, SCHEMA_PATH, MODES, DEFAULTS,
 } from '../lib/cs-config.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/chrome-shared-config', import.meta.url));
+// Every test points CS_USER_CONFIG (and HOME for the CLI) into a temporary directory: the real
+// user file must never be written by the tests. Checked at the end.
+const REAL_USER_FILE = join(homedir(), '.claude', 'chrome-shared.config.json');
+const REAL_USER_FILE_EXISTED = existsSync(REAL_USER_FILE);
 const ok = (mode, v = '1.8.0') => ({ version: 1, chrome_shared_version: v, window: { mode } });
 
 function sandbox() {
@@ -132,4 +136,76 @@ test('CLI: init writes a project file, check reports it, a second init refuses',
     assert.equal(out.settings.window.mode, 'isolated');
     assert.equal(out.origin['window.mode'], 'project');
   } finally { sb.done(); }
+});
+
+test('no config at all: the user file is written with the defaults and the plugin version', () => {
+  const sb = sandbox();
+  try {
+    const r = ensureUserConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' });
+    assert.deepEqual(r, { created: true, path: sb.env.CS_USER_CONFIG, error: null });
+    const cfg = JSON.parse(readFileSync(sb.env.CS_USER_CONFIG, 'utf8'));
+    assert.deepEqual(checkConfig(cfg, { plugin: '1.8.0' }), { errors: [], warnings: [], notes: [] });
+    assert.equal(cfg.chrome_shared_version, '1.8.0');
+    assert.equal(cfg.window.mode, 'shared');
+    const c = loadConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' });
+    assert.equal(c.origin['window.mode'], 'user');
+  } finally { sb.done(); }
+});
+
+test('an existing user file is never rewritten', () => {
+  const sb = sandbox();
+  try {
+    const mine = JSON.stringify(ok('isolated', '1.7.0'));
+    writeFileSync(sb.env.CS_USER_CONFIG, mine);
+    assert.equal(ensureUserConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' }).created, false);
+    assert.equal(readFileSync(sb.env.CS_USER_CONFIG, 'utf8'), mine);
+    // A broken one is not replaced either: it is reported by loadConfig.
+    writeFileSync(sb.env.CS_USER_CONFIG, '{ broken');
+    assert.equal(ensureUserConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' }).created, false);
+    assert.equal(readFileSync(sb.env.CS_USER_CONFIG, 'utf8'), '{ broken');
+  } finally { sb.done(); }
+});
+
+test('a project file alone counts as a config: no user file is written, no project file ever is', () => {
+  const sb = sandbox();
+  try {
+    writeFileSync(join(sb.home, 'proj', PROJECT_FILE), JSON.stringify(ok('isolated')));
+    assert.equal(ensureUserConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' }).created, false);
+    assert.equal(existsSync(sb.env.CS_USER_CONFIG), false);
+    rmSync(join(sb.home, 'proj', PROJECT_FILE));
+    ensureUserConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' });
+    assert.equal(existsSync(join(sb.proj, PROJECT_FILE)), false);
+    assert.equal(existsSync(join(sb.home, 'proj', PROJECT_FILE)), false);
+  } finally { sb.done(); }
+});
+
+test('a user file that cannot be written is reported, not fatal', () => {
+  const sb = sandbox();
+  try {
+    const blocker = join(sb.root, 'not-a-dir');
+    writeFileSync(blocker, '');
+    const env = { CS_USER_CONFIG: join(blocker, 'chrome-shared.config.json') };
+    const r = ensureUserConfig({ cwd: sb.proj, env, home: sb.home, plugin: '1.8.0' });
+    assert.equal(r.created, false);
+    assert.ok(r.error);
+    assert.equal(loadConfig({ cwd: sb.proj, env, home: sb.home, plugin: '1.8.0' }).settings.window.mode, 'shared');
+  } finally { sb.done(); }
+});
+
+test('CLI: check with no config writes the user file once, with the plugin version', () => {
+  const sb = sandbox();
+  try {
+    const env = { ...process.env, ...sb.env, HOME: sb.home, CLAUDE_CODE_SESSION_ID: '', CLAUDE_PID: '' };
+    let r = spawnSync(process.execPath, [CLI, '--json'], { cwd: sb.proj, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(JSON.parse(r.stdout).created, sb.env.CS_USER_CONFIG);
+    assert.equal(JSON.parse(readFileSync(sb.env.CS_USER_CONFIG, 'utf8')).chrome_shared_version, pluginVersion());
+    r = spawnSync(process.execPath, [CLI, '--json'], { cwd: sb.proj, env, encoding: 'utf8' });
+    assert.equal(JSON.parse(r.stdout).created, null);
+    assert.equal(existsSync(join(sb.proj, PROJECT_FILE)), false);
+  } finally { sb.done(); }
+});
+
+test('the tests did not write the real user file', () => {
+  assert.equal(existsSync(REAL_USER_FILE), REAL_USER_FILE_EXISTED);
 });

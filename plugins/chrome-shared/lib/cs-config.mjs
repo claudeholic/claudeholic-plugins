@@ -2,7 +2,7 @@
 /**
  * cs-config — chrome-shared's configuration: how a session's browser window works.
  *
- * Two files, the same format (assets/chrome-shared.schema.json), both optional:
+ * Two files, the same format (assets/chrome-shared.schema.json):
  *
  *   - the USER file    ~/.claude/chrome-shared.config.json  (env CS_USER_CONFIG overrides the path)
  *                      — the user's default for every project;
@@ -17,9 +17,14 @@
  * Defaults when no file sets a field: window.mode = "shared" — one anchored window per session in
  * the shared, signed-in profile.
  *
+ * When there is no config at all (neither file), the commands that read it (chrome-shared-window
+ * open, chrome-shared-config) first write the USER file with the defaults and the plugin's version
+ * (ensureUserConfig), so that the user has a file to look at and edit. The project file is never
+ * created automatically.
+ *
  * Hand-written checks against the schema (no JSON Schema validator: the plugin needs no packages).
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -150,6 +155,30 @@ export function loadConfig({ cwd = process.cwd(), sessionCwd = null, env = proce
   }
   if (flags.mode) { settings.window.mode = flags.mode; origin['window.mode'] = 'flag'; }
   return { settings, origin, sources: [user, project], errors, plugin };
+}
+
+/**
+ * No config at all (no user file, no project file) → write the user file with the defaults and
+ * the plugin's version. Returns {created, path, error}; a file that cannot be written is reported,
+ * not fatal (the defaults apply). Never overwrites: the file is created exclusively.
+ */
+export function ensureUserConfig({ cwd = process.cwd(), sessionCwd = null, env = process.env, home = homedir(),
+  plugin = undefined } = {}) {
+  const path = userConfigPath(env);
+  if (existsSync(path) || findProjectConfig([cwd, sessionCwd], { home })) return { created: false, path, error: null };
+  plugin ??= pluginVersion();
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+  } catch (err) {
+    return { created: false, path, error: err.message };
+  }
+  try {
+    writeFileSync(path, newConfig(DEFAULTS.window.mode, plugin), { flag: 'wx' });
+    return { created: true, path, error: null };
+  } catch (err) {
+    // EEXIST: another session wrote it a moment ago — fine.
+    return { created: false, path, error: err.code === 'EEXIST' ? null : err.message };
+  }
 }
 
 /** A new config file's content for `mode` (chrome-shared-config init). */
