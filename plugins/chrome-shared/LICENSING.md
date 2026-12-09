@@ -20,6 +20,7 @@ the GNU General Public License v3.0 — see `LICENSE-GPL-3.0`:
 - `extension/tab-numbers/`
 - `skills/chrome-shared-default/`
 - `README.md`
+- `CHANGELOG.md`
 - `.claude-plugin/plugin.json`
 
 ## Apache-2.0 (adapted skills)

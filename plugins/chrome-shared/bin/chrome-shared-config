@@ -4,7 +4,7 @@
  * chrome-shared-config — show and check chrome-shared's configuration, or create a config file.
  *
  *   chrome-shared-config [check] [--json]            # the effective setting, both files, problems
- *   chrome-shared-config init --user|--project [--mode shared|isolated] [--force]
+ *   chrome-shared-config init --user|--project [--mode off|shared|isolated] [--force]
  *
  * Two files, one format (assets/chrome-shared.schema.json): the user file
  * ~/.claude/chrome-shared.config.json and the project file chrome-shared.config.json (the nearest
@@ -20,20 +20,20 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { loadConfig, ensureUserConfig, userConfigPath, newConfig, pluginVersion, MODES, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
+import { loadConfig, ensureUserConfig, userConfigPath, newConfig, pluginVersion, anchorsEnabled, MODES, DEFAULTS, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
 import { sessionInfo } from '../lib/cs-session.mjs';
 
 function usage(msg) {
   if (msg) console.error(`chrome-shared-config: ${msg}`);
   console.error(`usage: chrome-shared-config [check] [--json]
-       chrome-shared-config init --user|--project [--mode shared|isolated] [--force]`);
+       chrome-shared-config init --user|--project [--mode off|shared|isolated] [--force]`);
   process.exit(2);
 }
 
 const argv = process.argv.slice(2);
 const cmd = argv[0] && !argv[0].startsWith('--') ? argv.shift() : 'check';
 if (!['check', 'init'].includes(cmd)) usage(`unknown command ${cmd}`);
-const opt = { mode: 'shared' };
+const opt = { mode: DEFAULTS.window.mode };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--json') opt.json = true;
@@ -55,7 +55,7 @@ if (cmd === 'init') {
   }
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, newConfig(opt.mode, pluginVersion()));
-  console.log(`wrote ${path} (window.mode: ${opt.mode})`);
+  console.log(`wrote ${path} (window.mode: ${opt.mode}${MODES.includes(opt.mode) && opt.mode !== 'off' ? ' — anchored session windows on' : ' — anchored session windows off'})`);
   process.exit(0);
 }
 
@@ -63,12 +63,12 @@ const session = sessionInfo();
 const made = ensureUserConfig({ sessionCwd: session.cwd });
 const c = loadConfig({ sessionCwd: session.cwd });
 if (opt.json) {
-  console.log(JSON.stringify({ settings: c.settings, origin: c.origin, plugin: c.plugin, created: made.created ? made.path : null,
+  console.log(JSON.stringify({ settings: c.settings, anchors: anchorsEnabled(c.settings), origin: c.origin, plugin: c.plugin, created: made.created ? made.path : null,
     create_error: made.error, sources: c.sources.map(({ data, ...s }) => s), errors: c.errors }, null, 1));
   process.exit(c.errors.length ? 1 : 0);
 }
 console.log(`chrome-shared-config — plugin ${c.plugin ?? '?'}, schema ${SCHEMA_PATH}`);
-if (made.created) console.log(`\nno config yet — wrote ${made.path} with the defaults (window.mode: shared)`);
+if (made.created) console.log(`\nno config yet — wrote ${made.path} with the defaults (window.mode: ${DEFAULTS.window.mode})`);
 else if (made.error) console.log(`\nWARNING  could not write ${made.path} (${made.error}) — the defaults apply`);
 for (const s of c.sources) {
   console.log(`\n${s.level} file: ${s.path ?? `(none — no ${PROJECT_FILE} walking up from ${process.cwd()})`}${s.path && !s.exists ? ' (not there)' : ''}`);
@@ -79,5 +79,8 @@ for (const s of c.sources) {
 }
 const origin = c.origin['window.mode'];
 console.log(`\neffective: window.mode = ${c.settings.window.mode} (${origin === 'default' ? 'default — no file sets it' : `from the ${origin} file`})`);
+console.log(anchorsEnabled(c.settings)
+  ? 'anchored session windows: ON — the main session opens one with chrome-shared-window open and gives agents its anchor'
+  : 'anchored session windows: OFF — use the browser as described for this mode in the chrome-shared-default skill (isolatedContext per session)');
 if (c.errors.length) console.log(`\n${c.errors.length} error(s): a file with errors is not used until it is fixed`);
 process.exit(c.errors.length ? 1 : 0);

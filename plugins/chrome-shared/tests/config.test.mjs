@@ -9,7 +9,7 @@ import { tmpdir, homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  checkConfig, loadConfig, findProjectConfig, compareVersions, newConfig, pluginVersion, ensureUserConfig,
+  checkConfig, loadConfig, findProjectConfig, compareVersions, newConfig, pluginVersion, ensureUserConfig, anchorsEnabled,
   PROJECT_FILE, SCHEMA_PATH, MODES, DEFAULTS,
 } from '../lib/cs-config.mjs';
 
@@ -57,11 +57,12 @@ test('the schema lists the same fields and modes as the checks', () => {
   assert.equal(s.properties.version.const, 1);
 });
 
-test('no file: the default mode is shared', () => {
+test('no file: the default mode is off — no anchors', () => {
   const sb = sandbox();
   try {
     const c = loadConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' });
-    assert.equal(c.settings.window.mode, 'shared');
+    assert.equal(c.settings.window.mode, 'off');
+    assert.equal(anchorsEnabled(c.settings), false);
     assert.equal(c.origin['window.mode'], 'default');
     assert.deepEqual(c.errors, []);
   } finally { sb.done(); }
@@ -146,7 +147,7 @@ test('no config at all: the user file is written with the defaults and the plugi
     const cfg = JSON.parse(readFileSync(sb.env.CS_USER_CONFIG, 'utf8'));
     assert.deepEqual(checkConfig(cfg, { plugin: '1.8.0' }), { errors: [], warnings: [], notes: [] });
     assert.equal(cfg.chrome_shared_version, '1.8.0');
-    assert.equal(cfg.window.mode, 'shared');
+    assert.equal(cfg.window.mode, 'off', 'the written defaults keep anchors off');
     const c = loadConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' });
     assert.equal(c.origin['window.mode'], 'user');
   } finally { sb.done(); }
@@ -188,7 +189,7 @@ test('a user file that cannot be written is reported, not fatal', () => {
     const r = ensureUserConfig({ cwd: sb.proj, env, home: sb.home, plugin: '1.8.0' });
     assert.equal(r.created, false);
     assert.ok(r.error);
-    assert.equal(loadConfig({ cwd: sb.proj, env, home: sb.home, plugin: '1.8.0' }).settings.window.mode, 'shared');
+    assert.equal(loadConfig({ cwd: sb.proj, env, home: sb.home, plugin: '1.8.0' }).settings.window.mode, 'off');
   } finally { sb.done(); }
 });
 
@@ -203,6 +204,101 @@ test('CLI: check with no config writes the user file once, with the plugin versi
     r = spawnSync(process.execPath, [CLI, '--json'], { cwd: sb.proj, env, encoding: 'utf8' });
     assert.equal(JSON.parse(r.stdout).created, null);
     assert.equal(existsSync(join(sb.proj, PROJECT_FILE)), false);
+  } finally { sb.done(); }
+});
+
+const HOOK = fileURLToPath(new URL('../hooks/subagent-context', import.meta.url));
+const WINDOW = fileURLToPath(new URL('../bin/chrome-shared-window', import.meta.url));
+
+/** Run the SubagentStart hook as Claude Code does: JSON on stdin, the sandbox's user file. */
+function runHook(sb, { cwd = sb.proj, projectDir = '', stdin } = {}) {
+  const env = { ...process.env, ...sb.env, HOME: sb.home, CLAUDE_PROJECT_DIR: projectDir };
+  const input = stdin ?? JSON.stringify({ session_id: 'x', hook_event_name: 'SubagentStart', agent_type: 'Explore', cwd });
+  return spawnSync(process.execPath, [HOOK], { input, env, encoding: 'utf8', cwd: sb.root });
+}
+
+test('anchorsEnabled: only shared and isolated', () => {
+  assert.equal(anchorsEnabled({ window: { mode: 'off' } }), false);
+  assert.equal(anchorsEnabled({ window: { mode: 'shared' } }), true);
+  assert.equal(anchorsEnabled({ window: { mode: 'isolated' } }), true);
+  assert.equal(anchorsEnabled(undefined), false);
+  assert.equal(checkConfig(ok('off')).errors.length, 0);
+});
+
+test('hook: silent with no config — and writes none', () => {
+  const sb = sandbox();
+  try {
+    const r = runHook(sb);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.equal(existsSync(sb.env.CS_USER_CONFIG), false);
+  } finally { sb.done(); }
+});
+
+test('hook: silent with anchors off, speaks with shared or isolated', () => {
+  const sb = sandbox();
+  try {
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok('off')));
+    assert.equal(runHook(sb).stdout, '');
+    for (const mode of ['shared', 'isolated']) {
+      writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok(mode)));
+      const r = runHook(sb);
+      assert.equal(r.status, 0);
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.hookSpecificOutput.hookEventName, 'SubagentStart');
+      assert.match(out.hookSpecificOutput.additionalContext, /you are a subagent.*chrome-shared anchor/s);
+    }
+  } finally { sb.done(); }
+});
+
+test('hook: the project file wins, found from the cwd on stdin or the project directory', () => {
+  const sb = sandbox();
+  try {
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok('shared')));
+    writeFileSync(join(sb.home, 'proj', PROJECT_FILE), JSON.stringify(ok('off')));
+    assert.equal(runHook(sb).stdout, '', 'project off over user shared');
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok('off')));
+    writeFileSync(join(sb.home, 'proj', PROJECT_FILE), JSON.stringify(ok('isolated')));
+    assert.notEqual(runHook(sb).stdout, '', 'project isolated over user off');
+    // cwd outside the project: the project directory (CLAUDE_PROJECT_DIR) is looked at next.
+    const elsewhere = join(sb.root, 'elsewhere');
+    mkdirSync(elsewhere);
+    assert.notEqual(runHook(sb, { cwd: elsewhere, projectDir: join(sb.home, 'proj') }).stdout, '');
+    assert.equal(runHook(sb, { cwd: elsewhere }).stdout, '');
+  } finally { sb.done(); }
+});
+
+test('hook: silent on a broken config, broken input or a wrong mode — and exits 0', () => {
+  const sb = sandbox();
+  try {
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok('shared')));
+    writeFileSync(join(sb.proj, PROJECT_FILE), '{ not json');
+    let r = runHook(sb);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '', 'any config error → silent, even with a good user file');
+    rmSync(join(sb.proj, PROJECT_FILE));
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok('incognito')));
+    r = runHook(sb);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '');
+    writeFileSync(sb.env.CS_USER_CONFIG, '[]');
+    assert.equal(runHook(sb).stdout, '');
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok('shared')));
+    r = runHook(sb, { stdin: 'not json at all' });
+    assert.equal(r.status, 0);
+  } finally { sb.done(); }
+});
+
+test('chrome-shared-window open with anchors off: refuses before touching the browser', () => {
+  const sb = sandbox();
+  try {
+    const env = { ...process.env, ...sb.env, HOME: sb.home, CLAUDE_CODE_SESSION_ID: '11112222-aaaa-bbbb-cccc-ddddeeeeffff',
+      CLAUDE_PID: '', CS_CHROME_PORT: '1', CS_PROXY_PORT: '1' };
+    const r = spawnSync(process.execPath, [WINDOW, 'open'], { cwd: sb.proj, env, encoding: 'utf8' });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /anchored session windows are off/);
+    assert.match(r.stderr, /no config yet — wrote/);
+    assert.equal(JSON.parse(readFileSync(sb.env.CS_USER_CONFIG, 'utf8')).window.mode, 'off');
   } finally { sb.done(); }
 });
 

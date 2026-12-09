@@ -19,7 +19,7 @@
 import { findSharedBrowser, navigableUrl } from '../lib/cs-cdp.mjs';
 import * as W from '../lib/cs-window.mjs';
 import { sessionInfo, shortSession } from '../lib/cs-session.mjs';
-import { loadConfig, ensureUserConfig } from '../lib/cs-config.mjs';
+import { loadConfig, ensureUserConfig, anchorsEnabled } from '../lib/cs-config.mjs';
 
 const ASK = 'Ask the session that started you for an anchor (see the chrome-shared-default skill); do not open a window yourself.';
 
@@ -90,13 +90,20 @@ if (cmd === 'open') {
     process.exit(2);
   }
   const made = ensureUserConfig({ sessionCwd: session.cwd });
-  if (made.created) console.error(`chrome-shared-window: no config yet — wrote ${made.path} with the defaults (window.mode: shared); edit it, or add a project file (chrome-shared-config)`);
+  if (made.created) console.error(`chrome-shared-window: no config yet — wrote ${made.path} with the defaults (window.mode: off); edit it, or add a project file (chrome-shared-config)`);
   else if (made.error) console.error(`chrome-shared-window: warning: could not write ${made.path} (${made.error}) — using the defaults`);
   config = loadConfig({ sessionCwd: session.cwd, flags: { mode: opt.mode } });
   if (config.errors.length) {
     for (const e of config.errors) console.error(`chrome-shared-window: ${e}`);
     console.error('chrome-shared-window: fix the config (chrome-shared-config shows the details) or pass --shared / --isolated');
     if (!opt.mode) process.exit(2);
+  }
+  if (!config.errors.length && !anchorsEnabled(config.settings)) {
+    const src = config.sources.find((x) => x.level === config.origin['window.mode']);
+    console.error(`chrome-shared-window: anchored session windows are off (window.mode: off, ${src?.path ? `from ${src.path}` : 'the default'}). `
+      + 'Use the browser as the chrome-shared-default skill says for this mode (isolatedContext per session). '
+      + 'To turn anchors on, set window.mode to "shared" or "isolated" (chrome-shared-config init --project --mode shared), or pass --shared / --isolated for this once.');
+    process.exit(2);
   }
 }
 

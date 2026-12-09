@@ -14,8 +14,9 @@
  * file sets, then every field the project file sets (a project file that sets only window.mode
  * changes only that). A flag on the command line (--shared / --isolated) wins over both files.
  *
- * Defaults when no file sets a field: window.mode = "shared" — one anchored window per session in
- * the shared, signed-in profile.
+ * Defaults when no file sets a field: window.mode = "off" — no anchored windows; the browser is
+ * used as before 1.8.0 (1.8.1: anchors are opt-in). "shared" — one anchored window per session in
+ * the shared, signed-in profile; "isolated" — the same in a browser context of its own.
  *
  * When there is no config at all (neither file), the commands that read it (chrome-shared-window
  * open, chrome-shared-config) first write the USER file with the defaults and the plugin's version
@@ -31,8 +32,16 @@ import { fileURLToPath } from 'node:url';
 
 export const CONFIG_VERSION = 1;
 export const PROJECT_FILE = 'chrome-shared.config.json';
-export const MODES = ['shared', 'isolated'];
-export const DEFAULTS = Object.freeze({ window: Object.freeze({ mode: 'shared' }) });
+// off — no anchored windows: the browser is used as before 1.8.0 (an isolatedContext per session,
+// logged-in pages in the shared main window). shared / isolated — anchored session windows.
+export const MODES = ['off', 'shared', 'isolated'];
+export const ANCHOR_MODES = ['shared', 'isolated'];
+export const DEFAULTS = Object.freeze({ window: Object.freeze({ mode: 'off' }) });
+
+/** Are anchored session windows on in these settings? */
+export function anchorsEnabled(settings) {
+  return ANCHOR_MODES.includes(settings?.window?.mode);
+}
 export const SCHEMA_URL = 'https://raw.githubusercontent.com/claudeholic/claudeholic-plugins/master/plugins/chrome-shared/assets/chrome-shared.schema.json';
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));

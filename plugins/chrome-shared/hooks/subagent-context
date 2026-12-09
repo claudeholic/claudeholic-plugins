@@ -1,10 +1,39 @@
-#!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-only
-# chrome-shared SubagentStart hook — context only, never blocks.
-# A subagent cannot tell from its environment that it is one (it sees the same session id and
-# Claude PID as the main session), and its task prompt reads like a user's message; so it may take
-# itself for the main session and open a browser window of its own. This adds one short note to
-# the subagent's context. The input on stdin is not needed and not read.
-cat <<'JSON'
-{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"chrome-shared: you are a subagent (started by another Claude session or agent), not the main session the user talks to. If your task needs the shared browser (chrome-shared tools), it must give you a line `chrome-shared anchor: <ID>`. Without one, open nothing and do not run `chrome-shared-window open`: end your turn with the CHROME-SHARED ANCHOR REQUEST described in the chrome-shared:chrome-shared-default skill."}}
-JSON
+#!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-only
+/**
+ * chrome-shared SubagentStart hook — context only, never blocks, never fails.
+ *
+ * A subagent cannot tell from its environment that it is one (it sees the same session id and
+ * Claude PID as the main session), and its task prompt reads like a user's message; so with
+ * anchored session windows on, it may take itself for the main session and open a window of its
+ * own. When the config turns anchors on (window.mode "shared" or "isolated" — the user file and
+ * the project file, merged the same way as chrome-shared-window does), this adds one short note to
+ * the subagent's context. Anchors off (the default since 1.8.1), no config, a config with an error,
+ * anything unexpected → it prints nothing and exits 0. It never writes a config file.
+ *
+ * Input (stdin, JSON from Claude Code): `cwd` is where the project file is looked for; the
+ * project directory (CLAUDE_PROJECT_DIR) is the second place.
+ */
+import { readFileSync } from 'node:fs';
+
+const NOTE = 'chrome-shared: you are a subagent (started by another Claude session or agent), not the main session the user talks to. '
+  + 'Anchored session windows are on in this project. If your task needs the shared browser (chrome-shared tools), it must give you '
+  + 'a line `chrome-shared anchor: <ID>`. Without one, open nothing and do not run `chrome-shared-window open`: end your turn with '
+  + 'the CHROME-SHARED ANCHOR REQUEST described in the chrome-shared:chrome-shared-default skill.';
+
+try {
+  let input = {};
+  try { input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { input = {}; }
+  const { loadConfig, anchorsEnabled } = await import(new URL('../lib/cs-config.mjs', import.meta.url));
+  const c = loadConfig({
+    cwd: typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd(),
+    sessionCwd: process.env.CLAUDE_PROJECT_DIR || null,
+    plugin: null,
+  });
+  if (!c.errors.length && anchorsEnabled(c.settings)) {
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: NOTE } })}\n`);
+  }
+} catch {
+  // Silent: a hook that only adds context must never get in the way.
+}
+process.exitCode = 0;
