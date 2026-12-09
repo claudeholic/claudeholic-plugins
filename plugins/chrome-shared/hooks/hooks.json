@@ -1,0 +1,16 @@
+{
+  "description": "chrome-shared: tells every subagent at its start that it is a subagent, so that it asks its session for a window anchor instead of opening a browser window itself. Context only — it blocks nothing.",
+  "hooks": {
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/subagent-context",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

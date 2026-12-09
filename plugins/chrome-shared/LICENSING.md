@@ -14,6 +14,7 @@ the GNU General Public License v3.0 — see `LICENSE-GPL-3.0`:
 - `bin/chrome-shared-window`
 - `bin/chrome-shared-config`
 - `lib/`
+- `hooks/`
 - `assets/`
 - `tests/`
 - `extension/tab-numbers/`

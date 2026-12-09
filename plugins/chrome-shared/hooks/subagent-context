@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# chrome-shared SubagentStart hook — context only, never blocks.
+# A subagent cannot tell from its environment that it is one (it sees the same session id and
+# Claude PID as the main session), and its task prompt reads like a user's message; so it may take
+# itself for the main session and open a browser window of its own. This adds one short note to
+# the subagent's context. The input on stdin is not needed and not read.
+cat <<'JSON'
+{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"chrome-shared: you are a subagent (started by another Claude session or agent), not the main session the user talks to. If your task needs the shared browser (chrome-shared tools), it must give you a line `chrome-shared anchor: <ID>`. Without one, open nothing and do not run `chrome-shared-window open`: end your turn with the CHROME-SHARED ANCHOR REQUEST described in the chrome-shared:chrome-shared-default skill."}}
+JSON

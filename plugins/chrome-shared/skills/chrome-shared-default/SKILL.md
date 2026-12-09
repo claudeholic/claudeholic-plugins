@@ -47,7 +47,8 @@ questions:
    anchor: follow "If you are an agent", from step 3.
 2. **No anchor — who gave you your task?**
    - **Another Claude session or agent** (you were started with the Agent/Task tool, a coordinator
-     or a skill gave you a task prompt; you are not talking with the user directly) → you are an
+     or a skill gave you a task prompt; you are not talking with the user directly; the plugin
+     also tells every subagent at its start: "chrome-shared: you are a subagent …") → you are an
      **agent without an anchor**: STOP at step 2 below. Do not run `chrome-shared-window open`,
      not even "just to see": `open` belongs to the main session, and an agent that runs it ends up
      in a window nobody gave it.
