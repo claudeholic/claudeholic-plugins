@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureUserConfig, userConfigPath, newConfig, pluginVersion, anchorsEnabled, MODES, DEFAULTS, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
 import { sessionInfo } from '../lib/cs-session.mjs';
+import { windowIconSupport } from '../lib/cs-window-icon.mjs';
 
 function usage(msg) {
   if (msg) console.error(`chrome-shared-config: ${msg}`);
@@ -82,5 +83,18 @@ console.log(`\neffective: window.mode = ${c.settings.window.mode} (${origin === 
 console.log(anchorsEnabled(c.settings)
   ? 'anchored session windows: ON — the main session opens one with chrome-shared-window open and gives agents its anchor'
   : 'anchored session windows: OFF — use the browser as described for this mode in the chrome-shared-default skill (isolatedContext per session)');
+const icon = c.settings.experimental.window_icon;
+if (icon.enabled) {
+  const what = icon.source === 'text' ? `text ${JSON.stringify(icon.text)}`
+    : icon.source === 'directory' ? `the directory's name, at most ${icon.directory.max_chars} characters`
+      : `the session's name: ${icon.session_name.words} word(s), at most ${icon.session_name.max_chars} characters`;
+  console.log(`window icon (EXPERIMENTAL): ON — ${what} (from the ${c.origin['experimental.window_icon.enabled']} file)`);
+  if (!anchorsEnabled(c.settings)) console.log('  WARNING  it works only for anchored windows: set window.mode to "shared" or "isolated"');
+  const sup = windowIconSupport();
+  if (!sup.supported) console.log(`  WARNING  not supported here — ${sup.reason}; open will do nothing about it`);
+  if (icon.source === 'text' && !icon.text) console.log('  WARNING  source "text" without experimental.window_icon.text — no icon');
+} else {
+  console.log('window icon (EXPERIMENTAL): off (experimental.window_icon.enabled)');
+}
 if (c.errors.length) console.log(`\n${c.errors.length} error(s): a file with errors is not used until it is fixed`);
 process.exit(c.errors.length ? 1 : 0);

@@ -381,6 +381,16 @@ export async function cdpDriver(port) {
         await sleep(300);
       }
     },
+    /** Evaluate `expression` (may return a promise) in a page target; returns its value. */
+    async evaluateIn(targetId, expression) {
+      const page = await connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`, { timeoutMs: 20000 });
+      try { return await page.evaluate(expression); } finally { page.close(); }
+    },
+    /** The PID of the browser process (the one that owns the X11 windows); null when unknown. */
+    async browserPid() {
+      const { processInfo = [] } = await b.send('SystemInfo.getProcessInfo', {}, 5000);
+      return processInfo.find((p) => p.type === 'browser')?.id ?? null;
+    },
     async sleep(ms) { await sleep(ms); },
     async lock() { return takeLock(`window-${port}`); },
     async release() {

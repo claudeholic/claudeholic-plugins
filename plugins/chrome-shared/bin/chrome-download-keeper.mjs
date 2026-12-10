@@ -45,6 +45,11 @@
 // replaces an older mux server (only while its engine is not running) and an
 // older lazy proxy (only with no open connection) with its own version's
 // copy. Never Chrome, never another user's processes. Off with CS_CLEANUP=0.
+//
+// With the cleanup, the files of the experimental window icon (lib/cs-window-icon.mjs) whose
+// window is gone — closed by hand, or the browser restarted — are removed: the .desktop entries
+// and PNGs of this Chrome port whose anchor tab is no longer open (all of them while Chrome is
+// down), older than two minutes. Also off with CS_CLEANUP=0.
 
 import fs from 'node:fs';
 import net from 'node:net';
@@ -54,6 +59,8 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {syncTabNumbers, SYNC_MS, COLD_START_GRACE_MS} from '../lib/cs-tabnumbers.mjs';
 import {parsePs, parseListeners, planCleanup, stopProcess, startOwn, CLEANUP_MS} from '../lib/cs-procs.mjs';
+import {parseAnchor} from '../lib/cs-window.mjs';
+import {sweepWindowIcons} from '../lib/cs-window-icon.mjs';
 
 const PORT = Number(process.env.CS_CHROME_PORT ?? 9226);
 const VERSION = (() => {
@@ -269,10 +276,29 @@ function listeners() {
   return parseListeners(text);
 }
 
+async function sweepIcons() {
+  try {
+    let openIds = null; // null: Chrome is down, every icon file of this port is a leftover
+    if (cdp) {
+      const {targetInfos = []} = await cdp.send('Target.getTargets');
+      openIds = new Set(targetInfos
+        .map(t => parseAnchor({type: t.type, url: t.url, title: t.title, target_id: t.targetId}))
+        .filter(Boolean).map(a => a.id));
+    } else if (await chromePortOpen()) {
+      return; // up, but not connected yet: next time
+    }
+    const removed = sweepWindowIcons({port: PORT, openIds});
+    if (removed.length) log(`cleanup: removed ${removed.length} window-icon file(s) of closed windows: ${removed.map(f => path.basename(f)).join(', ')}`);
+  } catch (e) {
+    log(`cleanup: window icons: ${e.message}`);
+  }
+}
+
 let cleaning = false;
 async function cleanup() {
   if (!CLEANUP || cleaning) return;
   cleaning = true;
+  await sweepIcons();
   try {
     const ps = execFileSync('ps', ['-ww', '-eo', 'pid=,ppid=,uid=,args='], {encoding: 'utf8', timeout: 5000});
     const procs = parsePs(ps);

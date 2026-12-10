@@ -11,6 +11,11 @@
  *   chrome-shared-window list [--all]                              # this session's windows (--all: everyone's)
  *
  * Every command takes --json. The rules for using it are in the chrome-shared-default skill.
+ *
+ * EXPERIMENTAL (1.9.0): with experimental.window_icon.enabled in the config, open also gives the
+ * window a taskbar icon of its own (lib/cs-window-icon.mjs; KDE Plasma on X11 only — elsewhere one
+ * warning line and nothing else), close removes the icon's files, and open sweeps the files of
+ * windows that are gone.
  * See lib/cs-window.mjs for how the window and its anchor work.
  *
  * Exit: 0 — done; 1 — no browser, or the browser failed; 2 — usage or config error;
@@ -20,6 +25,7 @@ import { findSharedBrowser, navigableUrl } from '../lib/cs-cdp.mjs';
 import * as W from '../lib/cs-window.mjs';
 import { sessionInfo, shortSession } from '../lib/cs-session.mjs';
 import { loadConfig, ensureUserConfig, anchorsEnabled } from '../lib/cs-config.mjs';
+import { applyWindowIcon, removeWindowIcon, sweepWindowIcons } from '../lib/cs-window-icon.mjs';
 
 const ASK = 'Ask the session that started you for an anchor (see the chrome-shared-default skill); do not open a window yourself.';
 
@@ -103,6 +109,9 @@ if (cmd === 'open') {
     console.error(`chrome-shared-window: anchored session windows are off (window.mode: off, ${src?.path ? `from ${src.path}` : 'the default'}). `
       + 'Use the browser as the chrome-shared-default skill says for this mode (isolatedContext per session). '
       + 'To turn anchors on, set window.mode to "shared" or "isolated" (chrome-shared-config init --project --mode shared), or pass --shared / --isolated for this once.');
+    if (config.settings.experimental.window_icon.enabled) {
+      console.error('chrome-shared-window: experimental.window_icon is on, but it works only for anchored windows (window.mode shared or isolated) — no icon in mode off');
+    }
     process.exit(2);
   }
 }
@@ -147,13 +156,22 @@ async function run() {
     const src = config.sources.find((s) => s.level === origin);
     const w = await W.openWindow(d, session, { mode, extra: !!opt.extra, short: shortSession(session.id) });
     const a = w.anchor;
+    // Leftover icon files of windows that are gone (closed by hand, a browser restart): swept on
+    // every open, whether or not the module is on now — it may have been on before.
+    try { sweepWindowIcons({ port, openIds: new Set((await W.anchors(d)).map((x) => x.id)) }); } catch { /* best effort */ }
+    let icon = null;
+    if (config.settings.experimental.window_icon.enabled) {
+      icon = await applyWindowIcon({ d, port, win: w, session, icon: config.settings.experimental.window_icon, tabsOf: (x) => W.windowTabs(d, x) });
+    }
     print({ anchor: a.id, mode: a.mode, role: a.role, created: w.created, window_id: w.window_id, anchor_tab: a.tab,
-      mode_from: origin, config: src?.path ?? null, session, warnings: w.warnings ?? [] }, [
+      mode_from: origin, config: src?.path ?? null, session, warnings: w.warnings ?? [], window_icon: icon }, [
       `anchor: ${a.id}`,
       `mode: ${a.mode}${w.created ? ` (from ${origin === 'flag' ? 'the command line' : origin === 'default' ? 'the default — no config sets window.mode' : `the ${origin} config ${src.path}`})` : ''}`,
       `window: ${w.created ? 'opened now, in the background' : 'already open'}${a.tab ? `, anchor tab [${a.tab}]` : ''}`,
       `session: ${session.name ?? '?'} (${session.id}${session.pid ? `, pid ${session.pid}` : ''}), dir ${session.cwd}`,
       ...(w.warnings ?? []).map((x) => `warning: ${x}`),
+      ...(icon?.applied ? [`window icon (experimental): ${icon.lines.join(' / ')} (from ${icon.source})`] : []),
+      ...(icon?.warnings ?? []).map((x) => `warning: ${x}`),
       '',
       'open is for the main session (the one the user talks to). An agent started without an anchor does not run it:',
       'it asks the session that started it (CHROME-SHARED ANCHOR REQUEST, chrome-shared-default skill).',
@@ -205,6 +223,7 @@ async function run() {
   }
   if (cmd === 'close') {
     const r = await W.closeWindow(d, win, { keep: opt.keep });
+    if (r.anchor_closed) r.icon_files_removed = removeWindowIcon({ port, anchorId: win.anchor.id });
     print(r, [
       `closed ${r.closed.length} tab(s)${r.anchor_closed ? ' and the anchor — the window is gone' : ''}`,
       ...r.kept.map((k) => `kept [${k.tab}] ${k.url}`),
