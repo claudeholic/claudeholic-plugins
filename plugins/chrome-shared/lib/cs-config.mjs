@@ -18,6 +18,11 @@
  * used as before 1.8.0 (1.8.1: anchors are opt-in). "shared" — one anchored window per session in
  * the shared, signed-in profile; "isolated" — the same in a browser context of its own.
  *
+ * experimental.window_icon (1.9.0, EXPERIMENTAL, off by default): a taskbar icon of its own for each
+ * anchored window — the Chrome logo with a short text (from the session's name, the directory's
+ * name or the config); see lib/cs-window-icon.mjs. Its fields merge leaf by leaf like the rest
+ * (experimental.window_icon.text, a list of lines, counts as one value).
+ *
  * When there is no config at all (neither file), the commands that read it (chrome-shared-window
  * open, chrome-shared-config) first write the USER file with the defaults and the plugin's version
  * (ensureUserConfig), so that the user has a file to look at and edit. The project file is never
@@ -36,7 +41,64 @@ export const PROJECT_FILE = 'chrome-shared.config.json';
 // logged-in pages in the shared main window). shared / isolated — anchored session windows.
 export const MODES = ['off', 'shared', 'isolated'];
 export const ANCHOR_MODES = ['shared', 'isolated'];
-export const DEFAULTS = Object.freeze({ window: Object.freeze({ mode: 'off' }) });
+// Experimental window icon (1.9.0, off by default): where the text on the icon comes from.
+export const ICON_SOURCES = ['session_name', 'directory', 'text'];
+export const ICON_LIMITS = Object.freeze({ words: [1, 3], max_chars: [1, 30], lines: 3, line_chars: 10 });
+export const DEFAULTS = Object.freeze({
+  window: Object.freeze({ mode: 'off' }),
+  experimental: Object.freeze({
+    window_icon: Object.freeze({
+      enabled: false,
+      source: 'session_name',
+      session_name: Object.freeze({ words: 1, max_chars: 5 }),
+      directory: Object.freeze({ max_chars: 10 }),
+      text: null,
+    }),
+  }),
+});
+
+/** Number of characters as the user sees them (code points: "ą" is one). */
+export const charCount = (s) => Array.from(String(s)).length;
+
+const isInt = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
+/**
+ * Every setting (a leaf of the format), by its dotted path: the check of one value (null when it is
+ * fine, else what is expected). The objects on the way to a leaf are listed in OBJECTS with their
+ * fields, so that an unknown field is reported. Merging is leaf by leaf: a project file that sets
+ * only experimental.window_icon.enabled changes only that.
+ */
+const LEAVES = {
+  'window.mode': (v) => (MODES.includes(v) ? null : `expected one of ${MODES.map((m) => `"${m}"`).join(', ')}`),
+  'experimental.window_icon.enabled': (v) => (typeof v === 'boolean' ? null : 'expected true or false'),
+  'experimental.window_icon.source': (v) => (ICON_SOURCES.includes(v) ? null : `expected one of ${ICON_SOURCES.map((m) => `"${m}"`).join(', ')}`),
+  'experimental.window_icon.session_name.words': (v) => (isInt(v, ICON_LIMITS.words) ? null : `expected a whole number ${ICON_LIMITS.words.join('–')}`),
+  'experimental.window_icon.session_name.max_chars': (v) => (isInt(v, ICON_LIMITS.max_chars) ? null : `expected a whole number ${ICON_LIMITS.max_chars.join('–')}`),
+  'experimental.window_icon.directory.max_chars': (v) => (isInt(v, ICON_LIMITS.max_chars) ? null : `expected a whole number ${ICON_LIMITS.max_chars.join('–')}`),
+  'experimental.window_icon.text': (v) => {
+    const what = `expected 1–${ICON_LIMITS.lines} lines (a list of strings), each 1–${ICON_LIMITS.line_chars} characters`;
+    if (!Array.isArray(v) || v.length < 1 || v.length > ICON_LIMITS.lines) return what;
+    return v.every((l) => typeof l === 'string' && l.trim() && charCount(l.trim()) <= ICON_LIMITS.line_chars) ? null : what;
+  },
+};
+const OBJECTS = {
+  '': ['$schema', 'version', 'chrome_shared_version', 'window', 'experimental'],
+  window: ['mode'],
+  experimental: ['window_icon'],
+  'experimental.window_icon': ['enabled', 'source', 'session_name', 'directory', 'text'],
+  'experimental.window_icon.session_name': ['words', 'max_chars'],
+  'experimental.window_icon.directory': ['max_chars'],
+};
+export const SETTING_PATHS = Object.keys(LEAVES);
+
+const getPath = (obj, path) => path.split('.').reduce((o, k) => (o && typeof o === 'object' && !Array.isArray(o) ? o[k] : undefined), obj);
+function setPath(obj, path, value) {
+  const keys = path.split('.');
+  let o = obj;
+  for (const k of keys.slice(0, -1)) o = o[k];
+  o[keys.at(-1)] = value;
+}
+/** A deep, mutable copy of the defaults. */
+export function defaultSettings() { return JSON.parse(JSON.stringify(DEFAULTS)); }
 
 /** Are anchored session windows on in these settings? */
 export function anchorsEnabled(settings) {
@@ -47,8 +109,6 @@ export const SCHEMA_URL = 'https://raw.githubusercontent.com/claudeholic/claudeh
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const SCHEMA_PATH = join(PLUGIN_ROOT, 'assets', 'chrome-shared.schema.json');
 
-const TOP_FIELDS = ['$schema', 'version', 'chrome_shared_version', 'window'];
-const WINDOW_FIELDS = ['mode'];
 const SEMVER = /^\d+\.\d+\.\d+$/;
 
 /** The plugin's own version (.claude-plugin/plugin.json). */
@@ -115,15 +175,24 @@ export function checkConfig(cfg, { plugin = null } = {}) {
     else if (c < 0) notes.push(`written for chrome-shared ${cfg.chrome_shared_version}; the plugin is ${plugin} (no changes to the format since then — set chrome_shared_version to "${plugin}" when convenient)`);
   }
   if (cfg.$schema !== undefined && typeof cfg.$schema !== 'string') errors.push('$schema must be a string');
-  for (const k of Object.keys(cfg)) if (!TOP_FIELDS.includes(k)) warnings.push(`${k} is not a field of the format (chrome-shared.schema.json) — it is ignored`);
-  if (cfg.window !== undefined) {
-    if (!cfg.window || typeof cfg.window !== 'object' || Array.isArray(cfg.window)) errors.push('window must be an object');
-    else {
-      for (const k of Object.keys(cfg.window)) if (!WINDOW_FIELDS.includes(k)) warnings.push(`window.${k} is not a field of the format — it is ignored`);
-      if (cfg.window.mode !== undefined && !MODES.includes(cfg.window.mode)) {
-        errors.push(`window.mode is ${JSON.stringify(cfg.window.mode)} — expected one of ${MODES.map((m) => `"${m}"`).join(', ')}`);
-      }
+  for (const [path, fields] of Object.entries(OBJECTS)) {
+    const o = path ? getPath(cfg, path) : cfg;
+    if (o === undefined) continue;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) { errors.push(`${path} must be an object`); continue; }
+    for (const k of Object.keys(o)) {
+      if (!fields.includes(k)) warnings.push(`${path ? `${path}.` : ''}${k} is not a field of the format${path ? '' : ' (chrome-shared.schema.json)'} — it is ignored`);
     }
+  }
+  for (const [path, check] of Object.entries(LEAVES)) {
+    const v = getPath(cfg, path);
+    if (v === undefined) continue;
+    const problem = check(v);
+    if (problem) errors.push(`${path} is ${JSON.stringify(v)} — ${problem}`);
+  }
+  // The text source without a text of its own to show: say so here, not when a window opens.
+  const icon = getPath(cfg, 'experimental.window_icon');
+  if (icon && icon.source === 'text' && icon.text === undefined) {
+    notes.push('experimental.window_icon.source is "text" but this file sets no experimental.window_icon.text — it must come from the other file');
   }
   return { errors, warnings, notes };
 }
@@ -143,7 +212,8 @@ function readFile(level, path, plugin) {
 
 /**
  * The effective configuration and where each value came from.
- * Returns {settings: {window: {mode}}, origin: {'window.mode': 'default'|'user'|'project'|'flag'},
+ * Returns {settings: {window: {mode}, experimental: {window_icon: {...}}},
+ *          origin: {'<dotted path>': 'default'|'user'|'project'|'flag'} for every setting,
  *          sources: [user, project], errors: [...]} — errors from either file (the files are not
  * used at all while they have errors: a broken file is reported, not half-applied).
  */
@@ -154,13 +224,16 @@ export function loadConfig({ cwd = process.cwd(), sessionCwd = null, env = proce
   const pPath = projectPath === undefined ? findProjectConfig([cwd, sessionCwd], { home }) : projectPath;
   const project = pPath ? readFile('project', resolve(pPath), plugin)
     : { level: 'project', path: null, exists: false, errors: [], warnings: [], notes: [], data: null };
-  const settings = { window: { ...DEFAULTS.window } };
-  const origin = { 'window.mode': 'default' };
+  const settings = defaultSettings();
+  const origin = Object.fromEntries(SETTING_PATHS.map((p) => [p, 'default']));
   const errors = [];
   for (const src of [user, project]) {
     if (!src.exists) continue;
     if (src.errors.length) { errors.push(...src.errors.map((e) => `${src.level} config ${src.path}: ${e}`)); continue; }
-    if (src.data?.window?.mode !== undefined) { settings.window.mode = src.data.window.mode; origin['window.mode'] = src.level; }
+    for (const p of SETTING_PATHS) {
+      const v = getPath(src.data, p);
+      if (v !== undefined) { setPath(settings, p, Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x.trim() : x)) : v); origin[p] = src.level; }
+    }
   }
   if (flags.mode) { settings.window.mode = flags.mode; origin['window.mode'] = 'flag'; }
   return { settings, origin, sources: [user, project], errors, plugin };

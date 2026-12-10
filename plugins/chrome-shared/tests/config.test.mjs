@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   checkConfig, loadConfig, findProjectConfig, compareVersions, newConfig, pluginVersion, ensureUserConfig, anchorsEnabled,
-  PROJECT_FILE, SCHEMA_PATH, MODES, DEFAULTS,
+  PROJECT_FILE, SCHEMA_PATH, MODES, DEFAULTS, ICON_SOURCES, SETTING_PATHS,
 } from '../lib/cs-config.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/chrome-shared-config', import.meta.url));
@@ -51,7 +51,17 @@ test('checkConfig: a good file, and every kind of problem', () => {
 
 test('the schema lists the same fields and modes as the checks', () => {
   const s = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
-  assert.deepEqual(Object.keys(s.properties).sort(), ['$schema', 'chrome_shared_version', 'version', 'window']);
+  assert.deepEqual(Object.keys(s.properties).sort(), ['$schema', 'chrome_shared_version', 'experimental', 'version', 'window']);
+  // Every setting the code merges is in the schema, with the same default.
+  for (const path of SETTING_PATHS) {
+    const node = path.split('.').reduce((n, k) => n?.properties?.[k], s);
+    assert.ok(node, `${path} is in the schema`);
+    const def = path.split('.').reduce((o, k) => o?.[k], DEFAULTS);
+    if (def !== null) assert.deepEqual(node.default, def, `${path} default`);
+  }
+  const icon = s.properties.experimental.properties.window_icon.properties;
+  assert.deepEqual(icon.source.enum, ICON_SOURCES);
+  assert.deepEqual([icon.text.maxItems, icon.text.items.maxLength], [3, 10]);
   assert.deepEqual(s.properties.window.properties.mode.enum, MODES);
   assert.equal(s.properties.window.properties.mode.default, DEFAULTS.window.mode);
   assert.equal(s.properties.version.const, 1);
@@ -304,4 +314,57 @@ test('chrome-shared-window open with anchors off: refuses before touching the br
 
 test('the tests did not write the real user file', () => {
   assert.equal(existsSync(REAL_USER_FILE), REAL_USER_FILE_EXISTED);
+});
+
+const icon = (o) => ({ version: 1, chrome_shared_version: '1.9.0', experimental: { window_icon: o } });
+
+test('experimental.window_icon: off by default; good values pass, bad ones are errors', () => {
+  assert.equal(DEFAULTS.experimental.window_icon.enabled, false);
+  assert.deepEqual(DEFAULTS.experimental.window_icon.session_name, { words: 1, max_chars: 5 });
+  const good = icon({ enabled: true, source: 'text', text: ['CREK', 'Zażółćgęśl'], session_name: { words: 3, max_chars: 30 }, directory: { max_chars: 1 } });
+  assert.deepEqual(checkConfig(good, { plugin: '1.9.0' }), { errors: [], warnings: [], notes: [] });
+  const bad = (o) => checkConfig(icon(o)).errors.join(' | ');
+  assert.match(bad({ enabled: 'yes' }), /enabled is "yes" — expected true or false/);
+  assert.match(bad({ source: 'title' }), /source is "title"/);
+  assert.match(bad({ session_name: { words: 0 } }), /words is 0/);
+  assert.match(bad({ session_name: { words: 4 } }), /words is 4/);
+  assert.match(bad({ session_name: { max_chars: 1.5 } }), /max_chars is 1.5/);
+  assert.match(bad({ directory: { max_chars: 31 } }), /directory.max_chars is 31/);
+  assert.match(bad({ text: [] }), /text is \[\]/);
+  assert.match(bad({ text: ['a', 'b', 'c', 'd'] }), /1–3 lines/);
+  assert.match(bad({ text: ['ABCDEFGHIJK'] }), /each 1–10 characters/);
+  assert.match(bad({ text: ['  '] }), /each 1–10/);
+  assert.match(bad({ text: 'CREK' }), /a list of strings/);
+  assert.match(checkConfig(icon({ colour: 'red' })).warnings.join(), /experimental.window_icon.colour is not a field/);
+  assert.match(checkConfig({ ...icon({}), experimental: { other: {} } }).warnings.join(), /experimental.other is not a field/);
+  assert.match(checkConfig({ ...icon({}), experimental: [] }).errors.join(), /experimental must be an object/);
+  assert.match(checkConfig(icon({ source: 'text' })).notes.join(), /sets no experimental.window_icon.text/);
+});
+
+test('experimental.window_icon merges leaf by leaf: user file, then project file', () => {
+  const sb = sandbox();
+  try {
+    const { env, home, proj } = sb;
+    writeFileSync(env.CS_USER_CONFIG, JSON.stringify({ ...icon({ enabled: true, session_name: { words: 2, max_chars: 12 } }), window: { mode: 'shared' } }));
+    let c = loadConfig({ cwd: proj, env, home, plugin: '1.9.0' });
+    assert.deepEqual(c.settings.experimental.window_icon,
+      { enabled: true, source: 'session_name', session_name: { words: 2, max_chars: 12 }, directory: { max_chars: 10 }, text: null });
+    assert.equal(c.origin['experimental.window_icon.enabled'], 'user');
+    assert.equal(c.origin['experimental.window_icon.session_name.words'], 'user');
+    assert.equal(c.origin['experimental.window_icon.source'], 'default');
+    // The project sets only the source and the text: the rest stays from the user file.
+    writeFileSync(join(home, 'proj', PROJECT_FILE), JSON.stringify(icon({ source: 'text', text: [' CREK '] })));
+    c = loadConfig({ cwd: proj, env, home, plugin: '1.9.0' });
+    assert.equal(c.settings.experimental.window_icon.enabled, true);
+    assert.equal(c.settings.experimental.window_icon.source, 'text');
+    assert.deepEqual(c.settings.experimental.window_icon.text, ['CREK']);
+    assert.equal(c.settings.experimental.window_icon.session_name.max_chars, 12);
+    assert.equal(c.origin['experimental.window_icon.text'], 'project');
+    assert.equal(c.settings.window.mode, 'shared');
+    // A project that turns it off.
+    writeFileSync(join(home, 'proj', PROJECT_FILE), JSON.stringify(icon({ enabled: false })));
+    assert.equal(loadConfig({ cwd: proj, env, home, plugin: '1.9.0' }).settings.experimental.window_icon.enabled, false);
+    // The defaults are not changed by a load.
+    assert.equal(DEFAULTS.experimental.window_icon.enabled, false);
+  } finally { sb.done(); }
 });
