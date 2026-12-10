@@ -146,7 +146,7 @@ Off by default; turned on in the config (user or project file, merged field by f
 | `enabled` | `false` | turn the module on |
 | `source` | `session_name` | where the text comes from: `session_name`, `directory` or `text` |
 | `session_name.words` | `1` | how many first words of the session's name (1–3); a word is a run of characters with a letter or digit, so `-` is not one; each word goes on a line of its own |
-| `session_name.max_chars` | `5` | at most this many characters of those words (1–30). `"CREK - Rekrutacje automatyczne v2"` with 1 word and 6 characters gives `CREK`. A session without a name uses the directory |
+| `session_name.max_chars` | `5` | at most this many characters of those words (1–30). `"CREK - Rekrutacje automatyczne v2"` with 1 word and 6 characters gives `CREK`. A session without a name of its own uses the directory: no name, or a name Claude Code derived from the directory (`nameSource: "derived"` in `~/.claude/sessions/<pid>.json`, e.g. `rekrutacje-96`). A name the user gave (`"user"`, or no `nameSource` in older Claude Code) is used |
 | `directory.max_chars` | `10` | at most this many characters of the working directory's name (1–30) |
 | `text` | — | for `source: "text"`: 1–3 lines of up to 10 characters, e.g. `["CREK"]` or `["Gry", "3D", "modele"]` |
 

@@ -60,7 +60,7 @@
                 "text"
               ],
               "default": "session_name",
-              "description": "Where the text comes from. session_name — the first words of the Claude session's name (session_name.words, cut to session_name.max_chars; a session without a name falls back to the directory); directory — the name of the session's working directory (cut to directory.max_chars); text — the lines in text."
+              "description": "Where the text comes from. session_name — the first words of the Claude session's name (session_name.words, cut to session_name.max_chars; a session without a name of its own falls back to the directory: no name, or a name Claude Code derived from the directory — nameSource \"derived\" in ~/.claude/sessions/<pid>.json, e.g. \"rekrutacje-96\"; a name without nameSource, from older Claude Code, counts as the user's); directory — the name of the session's working directory (cut to directory.max_chars); text — the lines in text."
             },
             "session_name": {
               "type": "object",

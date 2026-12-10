@@ -7,7 +7,8 @@ Experimental: a taskbar icon of its own for each session window. Off by default.
 - **`experimental.window_icon`** in the config (user and project file, merged field by field):
   `enabled` (default `false`), `source` — `session_name` (the first `session_name.words` words of
   the session's name, at most `session_name.max_chars` characters; defaults 1 and 5; a session
-  without a name uses the directory), `directory` (the working directory's name, at most
+  without a name of its own — none, or one Claude Code derived from the directory (`nameSource`
+  `"derived"`) — uses the directory), `directory` (the working directory's name, at most
   `directory.max_chars`, default 10) or `text` (1–3 lines of up to 10 characters).
   `"CREK - Rekrutacje automatyczne v2"` with 1 word and 6 characters gives `CREK`.
 - **Independent of anchored windows**: `chrome-shared-window open` gives an anchored window its

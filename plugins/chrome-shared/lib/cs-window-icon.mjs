@@ -83,7 +83,7 @@ export function linesFromDirectory(dir, { max_chars: maxChars }) {
 
 /**
  * The lines on a window's icon, from the effective experimental.window_icon settings and the
- * session ({name, cwd}). Returns {lines, source, warnings}; no lines → no icon.
+ * session ({name, name_source, cwd}; cs-session sessionInfo). Returns {lines, source, warnings}; no lines → no icon.
  */
 export function iconLines(icon, session) {
   const warnings = [];
@@ -93,10 +93,15 @@ export function iconLines(icon, session) {
     return { lines, source: 'text', warnings };
   }
   if (icon.source === 'session_name') {
-    const lines = linesFromSessionName(session.name, icon.session_name);
+    // A name Claude Code made up from the directory (nameSource "derived", e.g. "rekrutacje-96")
+    // counts as no name: the directory's own name is used instead. "user", or no nameSource at all
+    // (older Claude Code), is a name the user gave.
+    const derived = session.name_source === 'derived';
+    const lines = derived ? [] : linesFromSessionName(session.name, icon.session_name);
     if (lines.length) return { lines, source: 'session_name', warnings };
-    warnings.push(session.name ? `the session's name "${session.name}" has no word for the icon — using the directory's name`
-      : 'the session has no name (yet) — using the directory\'s name');
+    warnings.push(derived ? `the session has no name of its own ("${session.name}" was derived by Claude Code) — using the directory's name`
+      : session.name ? `the session's name "${session.name}" has no word for the icon — using the directory's name`
+        : 'the session has no name (yet) — using the directory\'s name');
   }
   const lines = linesFromDirectory(session.cwd, icon.directory);
   if (!lines.length) warnings.push(`no text for the icon: the directory ${JSON.stringify(session.cwd)} has no name`);

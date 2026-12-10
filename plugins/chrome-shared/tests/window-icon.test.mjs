@@ -328,3 +328,28 @@ test('hook: module on, supported desktop — asks the browser (and stays silent 
   // Only where xprop and kbuildsycoca exist does it get as far as the browser.
   if (spawnSync('sh', ['-c', 'command -v xprop && (command -v kbuildsycoca6 || command -v kbuildsycoca5)']).status === 0) assert.ok(r.hits >= 1);
 });
+
+test('iconLines: a name Claude Code derived ("derived") counts as no name; "user" or no nameSource is the user\'s', () => {
+  const cwd = '/home/u/Claude/Rekrutacje';
+  const derived = iconLines(ICON(), { name: 'rekrutacje-96', name_source: 'derived', cwd });
+  assert.deepEqual(derived.lines, ['Rekrutacje']); // directory.max_chars 10
+  assert.equal(derived.source, 'directory');
+  assert.match(derived.warnings.join(), /derived by Claude Code/);
+  assert.deepEqual(iconLines(ICON({ directory: { max_chars: 4 } }), { name: 'rekrutacje-96', name_source: 'derived', cwd }).lines, ['Rekr']);
+  const user = iconLines(ICON({ session_name: { words: 1, max_chars: 6 } }), { name: 'CREK - Rekrutacje automatyczne v2', name_source: 'user', cwd });
+  assert.deepEqual([user.lines, user.source, user.warnings], [['CREK'], 'session_name', []]);
+  const old = iconLines(ICON(), { name: 'rekrutacje-96', cwd }); // no nameSource: older Claude Code
+  assert.deepEqual([old.lines, old.source], [['rekru'], 'session_name']);
+  assert.deepEqual(iconLines(ICON(), { name: 'rekrutacje-96', name_source: null, cwd }).lines, ['rekru']);
+});
+
+test('sessionInfo passes nameSource through, so iconLines can tell a derived name', async () => {
+  const { sessionInfo } = await import('../lib/cs-session.mjs');
+  const t = dirs();
+  try {
+    writeFileSync(join(t.root, '4242.json'), JSON.stringify({ pid: 4242, name: 'rekrutacje-96', nameSource: 'derived', cwd: '/home/u/Claude/Rekrutacje' }));
+    const s = sessionInfo({ env: { CLAUDE_CODE_SESSION_ID: 'x', CLAUDE_PID: '4242' }, dir: t.root });
+    assert.equal(s.name_source, 'derived');
+    assert.deepEqual(iconLines(ICON(), s).lines, ['Rekrutacje']);
+  } finally { t.done(); }
+});
