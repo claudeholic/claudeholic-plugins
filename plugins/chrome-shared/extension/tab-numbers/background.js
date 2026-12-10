@@ -2,6 +2,12 @@
 // Stan w chrome.storage.session: { next: <kolejny numer>, tabs: {tabId: numer} }.
 // Numer żyje tak długo jak karta (nawigacja/przeładowanie go nie zmienia),
 // a po zamknięciu karty NIE jest reużywany (licznik tylko rośnie).
+// Tło pilnuje też tytułu tam, gdzie content script nie wystarcza (PDF itp.),
+// patrz sekcja na końcu pliku i title-guard.js.
+
+import {
+  CHECK_DELAY_MS, guardStep, hasOwnPrefix, isRestorableUrl, restoredTitle,
+} from './title-guard.js';
 
 let queue = Promise.resolve();
 
@@ -51,4 +57,90 @@ chrome.tabs.query({}).then(tabs => {
   for (const t of tabs) {
     if (t.id !== undefined && t.id >= 0) assignNumber(t.id);
   }
+});
+
+// ---- Background check of the title (the content script stays the main way) ----
+//
+// Some pages set the tab title after the content script, from outside the
+// page's own <title>: Chrome's PDF viewer shows the PDF's Title or file name
+// and wins over the "[N] " the content script wrote. The same may happen in
+// cases nobody foresaw (other viewers, pages that replace <head>). So the
+// background watches title changes, and when a tab's title does not start
+// with the tab's own "[N]" a moment later, it sets "[N] <shown title>" in the
+// page itself (chrome.scripting). A later write of document.title wins again.
+// The guard (title-guard.js) stops that for a tab after RESTORE_LIMIT restores
+// within RESTORE_WINDOW_MS, until the tab loads a new page.
+
+const pendingChecks = new Map(); // tabId -> timeout id (throttle)
+let guards = null;               // tabId -> {times, tripped}; mirrored in storage.session
+
+async function loadGuards() {
+  if (guards) return guards;
+  const {guards: saved = {}} = await chrome.storage.session.get('guards');
+  guards ??= saved;
+  return guards;
+}
+
+function saveGuards() {
+  return chrome.storage.session.set({guards}).catch(() => {});
+}
+
+async function resetGuard(tabId) {
+  await loadGuards();
+  if (guards[tabId] === undefined) return;
+  delete guards[tabId];
+  await saveGuards();
+}
+
+function scheduleCheck(tabId) {
+  if (pendingChecks.has(tabId)) return;
+  pendingChecks.set(tabId, setTimeout(() => {
+    pendingChecks.delete(tabId);
+    checkTitle(tabId).catch(() => {});
+  }, CHECK_DELAY_MS));
+}
+
+// Runs in the page (isolated world). Writing the value document.title already
+// holds does not update the tab title, so clear it first in that case. A
+// document with neither <head> nor <title> ignores document.title, so give it
+// a <title> (this only happens on pages the content script could not number).
+function setPageTitle(want) {
+  const html = document.documentElement;
+  if (html && html.namespaceURI === 'http://www.w3.org/1999/xhtml' && !document.querySelector('title')) {
+    const t = document.createElement('title');
+    (document.head || html).prepend(t);
+  }
+  if (document.title === want) document.title = '';
+  document.title = want;
+}
+
+async function checkTitle(tabId) {
+  let tab;
+  try { tab = await chrome.tabs.get(tabId); } catch { return; } // closed meanwhile
+  if (tab.status !== 'complete' || !isRestorableUrl(tab.url)) return;
+  const n = await assignNumber(tabId);
+  if (hasOwnPrefix(tab.title, n)) return;
+  await loadGuards();
+  const step = guardStep(guards[tabId], Date.now());
+  guards[tabId] = step.entry;
+  await saveGuards();
+  if (!step.allowed) return;
+  await chrome.scripting.executeScript({
+    target: {tabId},
+    func: setPageTitle,
+    args: [restoredTitle(tab.title, n)],
+  }).catch(() => {}); // error page, page gone, not scriptable: counted, nothing else
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (tabId < 0) return;
+  // A new page (another address or a reload): the guard starts from zero.
+  if (changeInfo.status === 'loading') resetGuard(tabId);
+  if (changeInfo.title !== undefined || changeInfo.status === 'complete') scheduleCheck(tabId);
+});
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  clearTimeout(pendingChecks.get(tabId));
+  pendingChecks.delete(tabId);
+  resetGuard(tabId);
 });
