@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.8.2 — 2026-12-10
+
+Tab numbers in PDF tabs, and a browser that follows plugin updates.
+
+- **`[N]` in PDF tabs and other pages that overwrite the title.** Chrome's PDF viewer sets the tab
+  title (the PDF's Title or the file name) after the extension's content script, so PDF tabs had
+  no number. The content script stays the main mechanism, unchanged. The extension's background
+  now watches title changes too: when a tab of an http, https or file page still lacks its own
+  `[N]` 800 ms after a title change or the end of a load, it writes `[N] <shown title>` into the
+  page (`chrome.scripting`). Not limited to PDF: any page whose title ends up without the number.
+  `chrome://` pages and the extension store are skipped.
+- **Guard:** at most 5 background restores per tab within 10 s. One more needed restore stops
+  them in that tab until it loads a new page (another address or a reload); then the count starts
+  from zero. Only background restores count; the content script is not limited.
+- **Extension 1.1.0:** permission `scripting`, `host_permissions` for http, https and file, the
+  background as a module (`title-guard.js` holds the pure logic).
+- **The running browser switches to the extension of the installed plugin version.** Chrome kept
+  the extension of the plugin version that first started the lazy proxy (the proxy loads it from
+  its own directory, only on a cold start of Chrome, and is never replaced), so a browser started
+  under 1.5.2 ran the 1.5.2 copy through every later update. The download keeper, which a newer
+  plugin version does replace on the next Claude session start, now checks on connecting to Chrome
+  and every 10 s that the only tab-numbering extension in it is the copy of its own version, and
+  otherwise swaps it in place (`lib/cs-tabnumbers.mjs`): the old copy is uninstalled, the new one
+  loaded. No Chrome restart; windows and tabs stay open, and tabs keep their numbers (the new copy
+  takes over the `[N]` the tabs show, or the one hidden in a PDF tab's page). A failed load puts
+  the old copy back; a refused uninstall leaves the old copy alone. A copy disabled in Chrome is
+  left disabled; `CS_TAB_NUMBERS=0` turns this off too.
+- Tests: 59 (25 new: the title check and the guard as pure functions, number takeover, the sync's
+  plan and CDP steps on a fake browser).
+
 ## 1.8.1 — 2026-12-09
 
 Workaround: **anchored session windows are off by default.** In 1.8.0 they were on for everyone,

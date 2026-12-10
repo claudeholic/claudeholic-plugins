@@ -8,7 +8,7 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 - **A window per session** — by default every session opens its pages in an `isolatedContext` window of its own, and logged-in sites as tabs in the shared main window (as before 1.8.0).
 - **Anchored session windows** (1.8.0, **off by default** since 1.8.1) — turned on in the config: each Claude session works in a window of its own, shared by all of its agents and marked by an *anchor* tab that says which session opened it. Signed-in (`shared`) or isolated, set per user or per project. See *Session windows* below.
 - **Lazy launch** — Chrome starts on the first browser-tool call, not at session start. Sessions that never touch the browser never start it.
-- **Numbered tabs** — a bundled extension prefixes every tab title (http, https, file) with `[N]`, giving the user and Claude a shared language for pointing at tabs. Numbers are stable across navigation and reload, and never reused after a tab is closed.
+- **Numbered tabs** — a bundled extension prefixes every tab title (http, https, file) with `[N]`, giving the user and Claude a shared language for pointing at tabs. Numbers are stable across navigation and reload, and never reused after a tab is closed. PDF tabs and other pages that set the title after the extension (Chrome's PDF viewer does) get the number back from the extension's background, at most 5 times per tab in 10 s until the tab loads a new page. When the plugin is updated, the download keeper swaps the extension in the running browser for the new version's copy on the next Claude session start, without restarting Chrome and keeping the tab numbers.
 - **MCP multiplexer** — one shared `chrome-devtools-mcp` engine for all sessions, lightweight stubs per session (~46 MB instead of ~140 MB), routing through a Unix socket and a mux daemon.
 - **Idle shutdown** — the shared engine shuts down after a period with no `tools/call` (default 2 hours, configurable via `CS_ENGINE_IDLE_MS`). The next call starts it again transparently; tabs in Chrome survive engine restarts.
 - **Low memory footprint** — no resident `npx` process, no Google telemetry watchdog, engine installed once into `~/.cache/chrome-shared` and started directly with `node`. A background job keeps the engine up to date.
@@ -82,7 +82,7 @@ a file, and takes about 20 ms.
 | `CS_PROXY_PORT` | `9227` | Port for the lazy proxy |
 | `CS_CHROME_PORT` | `9226` | Chrome CDP port |
 | `CS_ENGINE_IDLE_MS` | `7200000` | Engine idle shutdown threshold (ms); `0` = never |
-| `CS_TAB_NUMBERS` | `1` | Set to `0` to disable tab numbering |
+| `CS_TAB_NUMBERS` | `1` | Set to `0` to disable tab numbering (the proxy's load and the keeper's switch to a new version) |
 | `CS_UPDATE_INTERVAL` | `21600` | Engine update check interval (seconds) |
 | `CS_DOWNLOAD_DIR` | `<XDG download dir>/chrome-shared` | Where isolated windows save downloads (download keeper) |
 | `CS_USER_CONFIG` | `~/.claude/chrome-shared.config.json` | Path of the user config file |
