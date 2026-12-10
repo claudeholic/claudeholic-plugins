@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * chrome-shared PostToolUse hook on new_page — EXPERIMENTAL window icon (lib/cs-window-icon.mjs).
+ * chrome-shared PostToolUse hook on new_page — the EXPERIMENTAL window modules, both independent of
+ * anchored windows (window.mode) and of each other:
  *
- * The icon does not depend on anchored windows: with experimental.window_icon.enabled, the window
- * a session's new_page opened (or put a tab into) gets the session's icon, in any window.mode.
- * A window with an anchor tab uses the anchor's files (the same as chrome-shared-window open);
- * any other window is keyed by its Chrome window id. When several sessions put tabs into one
- * window (window.mode off: logged-in pages go to the shared main window), the window shows the
- * icon of the session that opened a tab there last.
+ *   - window icon (experimental.window_icon, lib/cs-window-icon.mjs): the window a session's new_page
+ *     opened (or put a tab into) gets the session's icon. A window with an anchor tab uses the
+ *     anchor's files (the same as chrome-shared-window open); any other window is keyed by its
+ *     Chrome window id. When several sessions put tabs into one window (window.mode off: logged-in
+ *     pages go to the shared main window), the window shows the icon of the session that opened a
+ *     tab there last.
+ *   - window desktop (experimental.window_desktop, lib/cs-window-desktop.mjs): a window the new_page
+ *     opened — the new tab is its only page — is moved to the configured virtual desktop. A tab put
+ *     into a window that was open already (the shared main window) never moves that window. Moved
+ *     first, so that a new window leaves the user's desktop before the icon is drawn.
  *
- * Cost: with the module off (the default) — or a config with errors, or a desktop it does not
- * support — it reads the two config files and exits: it never talks to the browser. On: one CDP
- * connection, and while the window's icon is already right, one xprop call.
+ * Cost: with both modules off (the default) — or a config with errors, or a system neither supports
+ * — it reads the two config files and exits: it never talks to the browser. On: one CDP connection;
+ * the icon, while it is already right, one xprop call; the desktop, for a tab in an old window, none.
  *
  * Never blocks, never fails: anything unexpected → exit 0 without output.
  * Input (stdin, JSON from Claude Code): cwd, session_id, tool_input.url.
@@ -29,9 +34,13 @@ try {
     plugin: null,
   });
   const icon = c.settings.experimental.window_icon;
-  if (c.errors.length || !icon.enabled) process.exit(0);
+  const desk = c.settings.experimental.window_desktop;
+  if (c.errors.length || (!icon.enabled && !(desk.enabled && desk.desktop != null))) process.exit(0);
   const I = await import(new URL('../lib/cs-window-icon.mjs', import.meta.url));
-  if (!I.windowIconSupport().supported) process.exit(0);
+  const D = await import(new URL('../lib/cs-window-desktop.mjs', import.meta.url));
+  const iconOn = icon.enabled && I.windowIconSupport().supported;
+  const deskOn = desk.enabled && desk.desktop != null && D.windowDesktopSupport().supported;
+  if (!iconOn && !deskOn) process.exit(0);
 
   const { CHROME_PORT, browserVersion } = await import(new URL('../lib/cs-cdp.mjs', import.meta.url));
   const W = await import(new URL('../lib/cs-window.mjs', import.meta.url));
@@ -49,8 +58,6 @@ try {
       for (const t of targets.filter((x) => x.type === 'page')) {
         if ((await d.windowOf(t.target_id).catch(() => null)) === windowId) inWindow.push(t);
       }
-      const anchor = inWindow.map(W.parseAnchor).find(Boolean);
-      const key = I.windowKey({ anchorId: anchor?.id ?? null, windowId });
       const tabs = async () => {
         const now = await d.targets();
         const ids = new Set(inWindow.map((t) => t.target_id));
@@ -58,7 +65,15 @@ try {
         // same window are not needed — any one tab identifies the window.
         return now.filter((t) => ids.has(t.target_id)).map((t) => ({ tab: W.tabNumber(t.title), title: t.title }));
       };
-      await I.applyWindowIcon({ d, port: CHROME_PORT, key, session, icon, tabs, findTries: 8 });
+      // A window the new_page opened: the new tab is its only page.
+      if (deskOn && inWindow.length === 1 && inWindow[0].target_id === page.target_id) {
+        await D.applyWindowDesktop({ d, desk, tabs, findTries: 8 });
+      }
+      if (iconOn) {
+        const anchor = inWindow.map(W.parseAnchor).find(Boolean);
+        const key = I.windowKey({ anchorId: anchor?.id ?? null, windowId });
+        await I.applyWindowIcon({ d, port: CHROME_PORT, key, session, icon, tabs, findTries: 8 });
+      }
     }
   } finally {
     await d.release();

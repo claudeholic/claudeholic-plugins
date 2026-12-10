@@ -285,7 +285,7 @@ test('windowKey and openKeys: anchor ids and w<window id>', async () => {
 });
 
 // The hook must cost nothing while the module is off: it may read the config, never the browser.
-const HOOK = fileURLToPath(new URL('../hooks/window-icon', import.meta.url));
+const HOOK = fileURLToPath(new URL('../hooks/session-window', import.meta.url));
 async function hookRun(cfg, extraEnv = {}) {
   const t = dirs();
   const server = createServer((s) => { server.hits++; s.destroy(); });

@@ -23,6 +23,8 @@ import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureUserConfig, userConfigPath, newConfig, pluginVersion, anchorsEnabled, MODES, DEFAULTS, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
 import { sessionInfo } from '../lib/cs-session.mjs';
 import { windowIconSupport } from '../lib/cs-window-icon.mjs';
+import { windowDesktopSupport, readDesktops, resolveDesktop, describeDesktops } from '../lib/cs-window-desktop.mjs';
+import { execFileSync } from 'node:child_process';
 
 function usage(msg) {
   if (msg) console.error(`chrome-shared-config: ${msg}`);
@@ -96,6 +98,32 @@ if (icon.enabled) {
   if (icon.source === 'text' && !icon.text) console.log('  WARNING  source "text" without experimental.window_icon.text — no icon');
 } else {
   console.log('window icon (EXPERIMENTAL): off (experimental.window_icon.enabled)');
+}
+const desk = c.settings.experimental.window_desktop;
+if (desk.enabled) {
+  const what = desk.desktop == null ? '(no desktop set)' : typeof desk.desktop === 'number' ? `desktop ${desk.desktop}` : `the desktop named "${desk.desktop}"`;
+  const from = (k) => { const o = c.origin[`experimental.window_desktop.${k}`]; return o === 'default' ? 'default' : `${o} file`; };
+  console.log(`window desktop (EXPERIMENTAL): ON (${from('enabled')}) — ${what} (${from('desktop')}), if missing: ${desk.if_missing} (${from('if_missing')})`);
+  console.log(anchorsEnabled(c.settings) ? '  a window chrome-shared-window open opens is moved there; other new windows after new_page (hook)'
+    : '  a window a new_page opens is moved there (PostToolUse hook); tabs added to a window already open never move it');
+  const sup = windowDesktopSupport();
+  if (!sup.supported) console.log(`  WARNING  not supported here — ${sup.reason}; nothing will be moved`);
+  else if (desk.desktop == null) console.log('  WARNING  experimental.window_desktop.desktop is not set — nothing will be moved');
+  else {
+    try {
+      const now = readDesktops((cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }));
+      if (!now.ewmh) console.log('  WARNING  the window manager offers no virtual desktops to X11 windows (EWMH) — nothing will be moved');
+      else {
+        const r = resolveDesktop(desk.desktop, now, desk.if_missing);
+        if (r.warning) console.log(`  WARNING  ${r.warning}`);
+        else console.log(`  now: desktop ${r.label} of ${now.count} (${describeDesktops(now)})`);
+      }
+    } catch (err) {
+      console.log(`  WARNING  could not read the desktops (${err.message.split('\n')[0]})`);
+    }
+  }
+} else {
+  console.log('window desktop (EXPERIMENTAL): off (experimental.window_desktop.enabled)');
 }
 if (c.errors.length) console.log(`\n${c.errors.length} error(s): a file with errors is not used until it is fixed`);
 process.exit(c.errors.length ? 1 : 0);

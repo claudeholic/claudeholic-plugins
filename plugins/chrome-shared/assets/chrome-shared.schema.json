@@ -131,7 +131,7 @@
                   "maxLength": 60
                 }
               ],
-              "description": "The desktop: a number (1 = the first desktop, counted as the desktop's own switcher counts them; the X11 property counts from 0, the plugin converts) or a name as the desktop shows it (KDE: System Settings > Virtual Desktops; matched without regard to case). A number in quotes is a name: \"15\" matches a desktop named \"15\", not the 15th. Required when enabled."
+              "description": "The desktop: a number (1 = the first desktop, counted as the desktop's own switcher counts them; the X11 property counts from 0, the plugin converts) or a name as the desktop shows it (KDE: System Settings > Virtual Desktops; matched without regard to case). A name of digits only that no desktop has counts as a number (\"15\" finds the 15th desktop when none is named \"15\"). Required when enabled."
             },
             "if_missing": {
               "enum": [

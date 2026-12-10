@@ -4,7 +4,7 @@
  * a taskbar icon of its own for each session window, so that the user can tell the windows of
  * different Claude sessions apart in the panel. Independent of anchored windows (window.mode):
  *   - an anchored window gets it on `chrome-shared-window open` (files keyed by the anchor id);
- *   - any window gets it after a session's new_page, from the PostToolUse hook hooks/window-icon
+ *   - any window gets it after a session's new_page, from the PostToolUse hook hooks/session-window
  *     (keyed by the anchor id when the window has one, else by the Chrome window id: w<id>).
  *     In window.mode off logged-in pages go to the shared main window: it shows the icon of the
  *     session that opened a tab there last.

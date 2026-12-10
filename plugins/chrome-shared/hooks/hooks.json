@@ -1,5 +1,5 @@
 {
-  "description": "chrome-shared: (1) tells every subagent at its start that it is a subagent, so that it asks its session for a window anchor instead of opening a browser window itself \u2014 context only, it blocks nothing; (2) EXPERIMENTAL, only with experimental.window_icon.enabled: after new_page, gives the page's window the session's taskbar icon (KDE on X11). Off, it only reads the config and exits.",
+  "description": "chrome-shared: (1) tells every subagent at its start that it is a subagent, so that it asks its session for a window anchor instead of opening a browser window itself — context only, it blocks nothing; (2) EXPERIMENTAL, only with experimental.window_icon.enabled or experimental.window_desktop.enabled: after new_page, gives the page's window the session's taskbar icon (KDE on X11) and moves a window the new_page opened to the configured virtual desktop (X11 window managers with EWMH desktops). With both off, it only reads the config and exits.",
   "hooks": {
     "SubagentStart": [
       {
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/window-icon",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/session-window",
             "timeout": 30
           }
         ]

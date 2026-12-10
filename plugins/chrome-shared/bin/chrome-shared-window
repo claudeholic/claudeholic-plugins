@@ -16,7 +16,10 @@
  * window a taskbar icon of its own (lib/cs-window-icon.mjs; KDE Plasma on X11 only — elsewhere one
  * warning line and nothing else), close removes the icon's files, and open sweeps the files of
  * windows that are gone. The icon does not depend on anchors: without them (window.mode off) the
- * PostToolUse hook hooks/window-icon gives the window of every new_page its icon.
+ * PostToolUse hook hooks/session-window gives the window of every new_page its icon.
+ * EXPERIMENTAL (1.9.0): with experimental.window_desktop.enabled, open moves the window it opens to
+ * the configured virtual desktop (lib/cs-window-desktop.mjs; X11 window managers with EWMH desktops
+ * — elsewhere one warning line); a window that was already open is left where it is.
  * See lib/cs-window.mjs for how the window and its anchor work.
  *
  * Exit: 0 — done; 1 — no browser, or the browser failed; 2 — usage or config error;
@@ -27,6 +30,7 @@ import * as W from '../lib/cs-window.mjs';
 import { sessionInfo, shortSession } from '../lib/cs-session.mjs';
 import { loadConfig, ensureUserConfig, anchorsEnabled } from '../lib/cs-config.mjs';
 import { applyWindowIcon, removeWindowIcon, sweepWindowIcons, openKeys } from '../lib/cs-window-icon.mjs';
+import { applyWindowDesktop } from '../lib/cs-window-desktop.mjs';
 
 const ASK = 'Ask the session that started you for an anchor (see the chrome-shared-default skill); do not open a window yourself.';
 
@@ -160,17 +164,26 @@ async function run() {
       const openIds = await openKeys({ targets: await d.targets(), windowOf: (id) => d.windowOf(id), isAnchorId: (t) => W.parseAnchor(t)?.id ?? null });
       sweepWindowIcons({ port, openIds });
     } catch { /* best effort */ }
+    // The desktop first: a new window leaves the user's desktop before the icon is drawn. Only a
+    // window opened now — one already open may have been moved where the user wants it.
+    let desktop = null;
+    const desk = config.settings.experimental.window_desktop;
+    if (desk.enabled && w.created) {
+      desktop = await applyWindowDesktop({ d, desk, tabs: () => W.windowTabs(d, w) });
+    }
     let icon = null;
     if (config.settings.experimental.window_icon.enabled) {
       icon = await applyWindowIcon({ d, port, key: a.id, session, icon: config.settings.experimental.window_icon, tabs: () => W.windowTabs(d, w) });
     }
     print({ anchor: a.id, mode: a.mode, role: a.role, created: w.created, window_id: w.window_id, anchor_tab: a.tab,
-      mode_from: origin, config: src?.path ?? null, session, warnings: w.warnings ?? [], window_icon: icon }, [
+      mode_from: origin, config: src?.path ?? null, session, warnings: w.warnings ?? [], window_icon: icon, window_desktop: desktop }, [
       `anchor: ${a.id}`,
       `mode: ${a.mode}${w.created ? ` (from ${origin === 'flag' ? 'the command line' : origin === 'default' ? 'the default — no config sets window.mode' : `the ${origin} config ${src.path}`})` : ''}`,
       `window: ${w.created ? 'opened now, in the background' : 'already open'}${a.tab ? `, anchor tab [${a.tab}]` : ''}`,
       `session: ${session.name ?? '?'} (${session.id}${session.pid ? `, pid ${session.pid}` : ''}), dir ${session.cwd}`,
       ...(w.warnings ?? []).map((x) => `warning: ${x}`),
+      ...(desktop?.applied ? [`window desktop (experimental): ${desktop.already ? 'already on' : 'moved to'} desktop ${desktop.desktop}`] : []),
+      ...(desktop?.warnings ?? []).map((x) => `warning: ${x}`),
       ...(icon?.applied ? [`window icon (experimental): ${icon.lines.join(' / ')} (from ${icon.source})`] : []),
       ...(icon?.warnings ?? []).map((x) => `warning: ${x}`),
       '',
