@@ -12,6 +12,7 @@ import {
   loadMigrations, migrationsProblems, upgradePlan, compareVersions, valuesAt, holds, withVersion, pluginVersion, KINDS,
 } from '../assets/crek-migrations.mjs';
 import { loadI18n } from '../assets/crek-i18n.mjs';
+import './fixtures/chrome-shared-env.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../assets/crek-config-check.mjs', import.meta.url));
 const SCHEMA = JSON.parse(readFileSync(fileURLToPath(new URL('../assets/crek.schema.json', import.meta.url)), 'utf8'));

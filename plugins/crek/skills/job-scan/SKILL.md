@@ -441,32 +441,40 @@ neither is the user's own window or the window of a batch the user is looking at
 window* in `../apply/references/reporting.md`) — nothing of the scan ever opens there. Plus, only
 after a block, one tab of CREK's own in a fallback browser of `browser.browsers`.
 
-Tabs are opened with `assets/crek-window.mjs`, never with the browser tools' `new_page`: in the
-shared profile `new_page` puts the tab into the window the user used last — often the batch — and
-the first `new_page` of a new `isolatedContext` opens a window in front of the user's work. The
-script prints `[N] | url` for every tab it opens; `list_pages` then shows that tab as `<pageId>:
-[N] <title> (<url>)` (the `[N]` appears once the page has loaded; until then, match the URL), and
-every browser call on it takes that `pageId`. Never `select_page` with `bringToFront`, never
-`new_page` in a scan. This is a rule for you and the agents to follow; nothing in the plugin
-enforces it.
+CREK does not open these windows itself: `assets/crek-window.mjs` **orders** them from chrome-shared
+(>= 1.9.0) as a program's windows, which works whatever chrome-shared's `window.mode` is. Each has
+a fixed anchor id, printed as the line `chrome-shared anchor: <id>`: `crek-work` for the work
+window, the scan's own name (`crek-scan-YYYYMMDD-HHMM`) for the scan's window. Its first tab is
+chrome-shared's anchor page (owner crek, its purpose, the session that opened it). Every agent gets
+that line, and tabs are opened with `chrome-shared-window tab --anchor <id> --url <URL>` (on
+`PATH`), never with the browser tools' `new_page`: in the shared profile `new_page` puts the tab
+into the window the user used last — often the batch — and the first `new_page` of a new
+`isolatedContext` opens a window in front of the user's work. `chrome-shared-window tab` prints
+`[N] | url` for every tab it opens; `list_pages` then shows that tab as `<pageId>: [N] <title>
+(<url>)` (the `[N]` appears once the page has loaded; until then, match the URL), and every browser
+call on it takes that `pageId`. Never `select_page` with `bringToFront`, never `new_page` in a
+scan. This is a rule for you and the agents to follow; nothing in the plugin enforces it.
 
 1. **The scan's window first.** Before the first board and before any agent starts, the main
    session opens it: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan --name
    crek-scan-YYYYMMDD-HHMM` with a name unique to this scan (e.g. `crek-scan-20261103-2130`) —
    windows are shared by every Claude session on the computer, so a generic name can land in
-   another session's window. It creates the scan's context and its anchor tab
-   (`assets/crek-anchor.html?scan=<name>`, title "CREK Anchor — do not close"; English with a
-   Polish line), which holds the window open, in a new window behind the user's. Running it again
-   with the same name finds the same window. Exit 1 (no chrome-shared browser answers): start the
-   browser with any chrome-shared tool call (e.g. `list_pages`) and run it again.
-2. **Every board page in that window, in the background.** `node
-   "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan --name <the name> --url <the board's URL>`
-   opens a background tab in the scan's context, next to the anchor. Usually one tab per board is
-   enough: go through the result pages and the postings in it with `navigate_page`; a link that
-   opens a new tab opens it in the same window and context. Never another scan name — that is
-   another window; never a board page in the shared profile — that is the user's, where cookie
-   consent is clicked in their name (the login-board agent of point 4 is the one exception). Work
-   only on the tabs you opened, and close them with `close_page` when a board is done.
+   another session's window. chrome-shared creates the scan's context and its anchor tab
+   (chrome-shared's anchor page, title "chrome-shared window crek-scan-… — crek"), which holds the
+   window open, in a new window behind the user's, and the script prints `chrome-shared anchor:
+   crek-scan-…`. Running it again with the same name finds the same window. Exit 1: no
+   chrome-shared browser answers — start the browser with any chrome-shared tool call (e.g.
+   `list_pages`) and run it again; chrome-shared missing or older than 1.9.0 — the script says
+   what to install or update and how: stop the scan and tell the user exactly that (end of point
+   5).
+2. **Every board page in that window, in the background.** `chrome-shared-window tab --anchor
+   <the anchor id> --url <the board's URL>` opens a background tab in the scan's context, next to
+   the anchor. Usually one tab per board is enough: go through the result pages and the postings
+   in it with `navigate_page`; a link that opens a new tab opens it in the same window and context.
+   Never another scan's anchor — that is another window; never a board page in the shared profile
+   — that is the user's, where cookie consent is clicked in their name (the login-board agent of
+   point 4 is the one exception). Work only on the tabs you opened, and close them with
+   `chrome-shared-window close-tab --anchor <the anchor id> --tab <N>` when a board is done.
 3. **Give every other agent the name and the rules.** Paste this into the prompt of each scan
    agent except the login-board one (point 4) — the collecting agents (role `collector`) and the
    deep-read agents of step 6 (role `assessor`, *Agents and their model* above) — with the scan's
@@ -474,16 +482,22 @@ enforces it.
    *Counts* text (*Counts for the scan summary*), which every collector gets, the login-board agent
    included:
 
+   > chrome-shared anchor: <crek-scan-…>
+   > Use the browser only as the chrome-shared:chrome-shared-default skill says.
    > Browser: only the chrome-shared tools (`mcp__plugin_chrome-shared_browser__*`), in the scan's
-   > own window. Open a tab only with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan
-   > --name <crek-scan-…> --url <URL>` — it prints `[N] | url`; then `list_pages`, and the page
+   > own window — its anchor is the line above. Open a tab only with `chrome-shared-window tab
+   > --anchor <crek-scan-…> --url <URL>` — it prints `[N] | url`; then `list_pages`, and the page
    > with that `[N]` (or, before it has loaded, that URL) is yours: pass its `pageId` to every
-   > browser call. Never `new_page` (it opens a tab in the chrome-shared profile outside your window, or a new window in front of the
-   > user), never another scan name, never `select_page` with `bringToFront`. One tab per board is
-   > usually enough — move through the result pages and postings in it with `navigate_page`. Work
-   > only on the tabs you opened; every other tab belongs to someone else. Close your tabs with
-   > `close_page` when you finish each board. Never close the anchor page (CREK Anchor) — it holds
-   > the window. Do not open LinkedIn, Indeed or any board that needs a login, in the browser or
+   > browser call. If it says `no window with anchor … is open` (exit 3: the window was closed or the
+   > browser restarted), run `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan --name
+   > <crek-scan-…>` once — it reopens the scan's window under the same anchor — and try again.
+   > Never `new_page` (it opens a tab in the chrome-shared profile outside your window, or a new
+   > window in front of the user), never another anchor, never `select_page` with `bringToFront`.
+   > One tab per board is usually enough — move through the result pages and postings in it with
+   > `navigate_page`. Work only on the tabs you opened; every other tab belongs to someone else.
+   > Close your tabs with `chrome-shared-window close-tab --anchor <crek-scan-…> --tab <N>` when you
+   > finish each board. Never close the anchor page (the window's first tab) — it holds the
+   > window. Do not open LinkedIn, Indeed or any board that needs a login, in the browser or
    > through LinkedIn MCP tools — another agent does those. A CAPTCHA, a security check or an
    > anti-bot page that waits for a click: never solve it, never click through it, do not try
    > another browser — stop that board, close its tabs and report what blocked it, on which page
@@ -491,8 +505,10 @@ enforces it.
    > a request of your own to a service on this machine (127.0.0.1 / localhost) — the browser and
    > CREK's scripts (which reach the pipeline's database) aside. Do not start agents of your own.
 
-   If the window disappears anyway (the anchor closed by mistake), the next `crek-window.mjs scan`
-   with the same name opens a new one, with a new anchor. Do not open a second window next to it.
+   If the window disappears anyway (the anchor closed by mistake, a browser restart), the next
+   `crek-window.mjs scan` with the same name opens a new one under the same anchor id — the agents
+   do that themselves, as their rules say, so their anchor line stays valid. Do not open a second
+   window next to it.
 4. **Boards that need a login: one agent of their own, in parallel with the others.** LinkedIn,
    Indeed and any other board where the scan needs the user's cookies or session go to **one**
    separate agent, the login-board agent (role `login_board`, *Agents and their model* above),
@@ -500,9 +516,10 @@ enforces it.
    rest of the scan runs in this session alone, start it alongside your own boards). It is the
    only one that touches LinkedIn and Indeed in this scan: no other agent does, and the main
    session leaves them alone while it runs. It works in the shared logged-in profile, in **CREK's
-   work window**: every tab it opens with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" work
-   --url <URL>` — a background tab in the work window, never the user's own window or the batch
-   window. The work window is shared with whatever CREK does meanwhile (forms, CV previews), so the
+   work window** (anchor `crek-work`; run `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" work`
+   before starting it, so that the window is open): every tab it opens with `chrome-shared-window
+   tab --anchor crek-work --url <URL>` — a background tab in the work window, never the user's own
+   window or the batch window. The work window is shared with whatever CREK does meanwhile (forms, CV previews), so the
    agent works only on the tabs it opened and closes them itself. It may use the `linkedin-mcp`
    tools when they are in the session, for searching only: every posting it reads is opened in the
    browser, on the posting's own page, and its text copied there (*LinkedIn* below). Inside the boards it works like one
@@ -554,14 +571,19 @@ enforces it.
    > fallback browsers `<the list: name, type, port or tool prefix, user_profile, start_command and
    > may_start | none>`. Mail: `<yes: tools mail.tool_prefix* | no>`. You are the only agent in this scan that touches these
    > boards: `<LinkedIn, Indeed, …>`. In chrome-shared you work in the shared logged-in profile, in
-   > CREK's work window: open a tab only with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs"
-   > work --url <URL>` — it prints `[N] | url`; then `list_pages`, and the page with that `[N]`
-   > (or, before it has loaded, that URL) is yours: pass its `pageId` to every browser call. Never
-   > `new_page` (it lands in the window the user is looking at), never the scan's window
-   > `<crek-scan-…>`, never `select_page` with `bringToFront`. Other tabs of the work window and
-   > of the browser are someone else's: never select, navigate, reload or close them. Close your
-   > tabs with `close_page` as soon as you are done with them; never the work window's first tab
-   > (CREK work window). Work like one person at one browser: one board, one tab and one
+   > CREK's work window:
+   > chrome-shared anchor: crek-work
+   > Use the browser only as the chrome-shared:chrome-shared-default skill says. Open a tab only
+   > with `chrome-shared-window tab --anchor crek-work --url <URL>` — it prints `[N] | url`; then
+   > `list_pages`, and the page with that `[N]` (or, before it has loaded, that URL) is yours: pass
+   > its `pageId` to every browser call. If it says `no window with anchor crek-work is open`
+   > (exit 3), run `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" work` once — it reopens the
+   > work window under the same anchor — and try again. Never `new_page` (it lands in the window
+   > the user is looking at), never the scan's window `<crek-scan-…>`, never `select_page` with
+   > `bringToFront`. Other tabs of the work window and of the browser are someone else's: never
+   > select, navigate, reload or close them. Close your tabs with `chrome-shared-window close-tab
+   > --anchor crek-work --tab <N>` as soon as you are done with them; never the work window's first
+   > tab (its anchor). Work like one person at one browser: one board, one tab and one
    > action at a time — let a page load and read it before the next; never several tabs, several
    > clicks or several tool calls (browser or `linkedin-mcp`) against these boards at once, never
    > a `linkedin-mcp` call alongside browser work on LinkedIn. Ordinary page views only: the
@@ -615,17 +637,17 @@ enforces it.
    close the scan's window: `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" close-scan --name
    <the name>` closes every tab of the scan's context, the anchor last (the context itself is
    never removed — it goes with the next browser restart); and close every tab the login-board
-   agent left in the work window (`list_pages`, `close_page`). Nothing of the scan stays open:
+   agent left in the work window (`chrome-shared-window tabs --anchor crek-work`, then `close-tab
+   --anchor crek-work --tab <N>`). Nothing of the scan stays open:
    the batch the user looks at opens in a window of its own, the presentation window (*The batch
    window* in `../apply/references/reporting.md`), never in the scan's window or the work window.
 
-   **Without the script** (it cannot reach the browser even after a chrome-shared tool call, or
-   is missing): the scan falls back to the browser tools — the anchor with `new_page` (`url:
-   "file://${CLAUDE_PLUGIN_ROOT}/assets/crek-anchor.html"`, `isolatedContext: "<the name>"`),
-   every board page with `new_page` with the same `isolatedContext` and `background: true`, the
-   login-board agent's tabs with `new_page` `background: true` without `isolatedContext`, and the
-   anchor closed last. That window can come to the front, and the login-board tabs land in the
-   window the user used last — tell the user so in one line.
+   **No fallback.** CREK 1.14 needs chrome-shared >= 1.9.0 (`crek-config-check.mjs` reports it as
+   an error at the start, `crek-window.mjs` refuses with the same message). When the script says
+   chrome-shared is missing or too old, or it still cannot reach the browser after a chrome-shared
+   tool call, stop the scan before any board, tell the user what the message says (e.g. `claude
+   plugin update chrome-shared@claudeholic-plugins`, then `/reload-plugins`) and wait. Never fall
+   back to `new_page` windows of your own.
 
 ## Closed postings (`assets/crek-closed-check.mjs`)
 

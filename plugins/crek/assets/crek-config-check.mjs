@@ -41,6 +41,7 @@ import { agentProblems } from './crek-agents.mjs';
 import { cvRulesProblems } from './crek-cv-check.mjs';
 import { cvMasterProblems } from './crek-cv-master.mjs';
 import { upgradePlan, pluginVersion, withVersion, backup, sqliteHasPosting } from './crek-migrations.mjs';
+import { chromeSharedVersion, chromeSharedProblem } from './crek-window.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -538,6 +539,16 @@ if (!language) {
 }
 if (!cfg.rate_policy) {
   notes.push('no rate_policy — forms asking for expected pay will need a decision every time');
+}
+
+// ---------------------------------------------------------------- chrome-shared (1.14)
+
+// CREK's windows are ordered from chrome-shared (crek-window.mjs): without chrome-shared >= 1.9.0 in
+// this session nothing CREK does in the browser works, and there is no fallback — an error that says
+// what to update and how. Read from the chrome-shared-window on PATH and the plugin.json next to it.
+{
+  const problem = chromeSharedProblem(chromeSharedVersion());
+  if (problem) errors.push(problem);
 }
 
 // ---------------------------------------------------------------- upgrade steps (1.13)

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import './fixtures/chrome-shared-env.mjs';
 
 const read = (f) => JSON.parse(readFileSync(fileURLToPath(new URL(`../assets/${f}`, import.meta.url)), 'utf8'));
 const BOARDS = read('boards.json').boards;

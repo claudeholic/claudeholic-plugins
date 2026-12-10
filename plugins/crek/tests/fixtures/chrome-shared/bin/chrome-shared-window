@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// A stand-in for chrome-shared's chrome-shared-window in the tests: only its place and the
+// plugin.json next to its bin/ (the version CREK checks) matter. It answers nothing.
+console.error('chrome-shared-window (test stand-in): not a browser');
+process.exit(1);

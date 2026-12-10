@@ -106,7 +106,9 @@ your tabs and tell the user.
 ### Working in another browser
 
 - **chrome-shared** (`type: "chrome-shared"`) — its MCP tools, as everywhere in CREK, with tabs
-  opened by `assets/crek-window.mjs` (forms and the boards behind a login in the work window, a
+  opened in CREK's windows, which `assets/crek-window.mjs` orders from chrome-shared (`crek-window.mjs
+  work --url`, or `chrome-shared-window tab --anchor <crek-work | the scan's anchor>`; forms and
+  the boards behind a login in the work window, a
   scan's reading in the scan's window — *Window* in the apply skill, *One browser window per scan*
   in the job-scan skill), never in the window the user looks at batches in.
 - **A CDP browser** (`type: "cdp"`) — a minimal CDP client on its `cdp_port` (`assets/crek-cdp.mjs`;

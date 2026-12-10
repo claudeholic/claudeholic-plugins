@@ -1,277 +1,284 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// crek-window: the work window and a scan's window, found by their anchors and opened in the
-// background; tabs put into them without taking the focus; nothing outside them closed, and no
-// browser context ever disposed. A fake browser stands in for Chrome: windows, browser contexts,
-// the last active window (where Chrome puts a new tab) and the chrome-shared extension.
+// crek-window (1.14): CREK orders its work window and its scan windows from chrome-shared
+// (`chrome-shared-window open --owner crek …`) instead of opening them itself. A fake
+// chrome-shared-window (env CS_WINDOW_BIN) records what it was asked and answers like the real one;
+// chrome-shared's own tests cover the windows themselves. The browser driver kept for the batch
+// window (extOpenIn) is tested with a small fake browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, readdirSync, mkdirSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  tabNumber, validScanName, anchorUrl, isWorkAnchor, isScanAnchor, openableUrl, marker,
-  ensureWork, openInWork, ensureScan, openInScan, closeScan, closeWork, status, takeLock, extOpenIn,
+  tabNumber, validScanName, openableUrl, marker, extOpenIn, scanWindowName, scanAnchorId, workArgs, scanArgs,
+  urlArgs, csEnv, findCsWindow, CHROME_SHARED_PORTS, compareVersions, chromeSharedVersion, chromeSharedProblem, CS_MIN_VERSION,
 } from '../assets/crek-window.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../assets/crek-window.mjs', import.meta.url));
 const ASSETS = fileURLToPath(new URL('../assets/', import.meta.url));
-const DEFAULT = 'ctx-default';
 
-function fakeBrowser({ extension = true, userWindow = 1, steal = 0 } = {}) {
-  let nextWin = 100;
-  let nextN = 500;
-  let seq = 0;
-  let contexts = 0;
-  const isolated = [];
-  const log = [];
-  let lastActive = userWindow;
-  let steals = steal; // the user clicks into their own window before the next `steals` creates
-  const targets = [{ target_id: 'user-1', type: 'page', url: 'https://example.com/', title: '[5] the user', context_id: DEFAULT, window: userWindow }];
-  const add = (url, window, context_id = DEFAULT) => {
-    const n = ++nextN;
-    const t = { target_id: `t${++seq}`, type: 'page', url, title: `[${n}] ${url}`, context_id, window, n };
-    targets.push(t);
-    return t;
-  };
-  const d = {
-    log, all: targets,
-    async targets() { return targets.map(({ window, n, ...t }) => ({ ...t })); },
-    async windowOf(id) {
-      const t = targets.find((x) => x.target_id === id);
-      if (!t) throw new Error('no target');
-      return t.window;
-    },
-    async create({ url, newWindow, focus, background, browserContextId }) {
-      const context_id = browserContextId ?? DEFAULT;
-      let window;
-      if (newWindow) window = nextWin++;
-      else if (browserContextId) window = targets.find((t) => t.context_id === context_id)?.window ?? nextWin++;
-      else {
-        if (steals > 0) { steals--; lastActive = userWindow; }
-        window = lastActive;
-      }
-      if (newWindow && focus !== false) lastActive = window;
-      const t = add(url, window, context_id);
-      log.push(`create ${url.startsWith('about:blank#crek-') ? 'marker' : url}${newWindow ? ' new-window' : ''}${focus === false ? ' no-focus' : ''}${background ? ' bg' : ''}${browserContextId ? ` in ${browserContextId}` : ''} -> w${window}`);
-      return t.target_id;
-    },
-    async close(id) {
-      const i = targets.findIndex((t) => t.target_id === id);
-      if (i >= 0) targets.splice(i, 1);
-      log.push(`close ${id}`);
-    },
-    async activate(id) { lastActive = targets.find((t) => t.target_id === id).window; log.push(`activate ${id}`); },
-    async navigate(id, url) { const t = targets.find((x) => x.target_id === id); t.url = url; t.title = `[${t.n}] ${url}`; log.push(`navigate ${id} ${url}`); },
-    async createContext() { const c = `ctx-${++contexts}`; isolated.push(c); log.push(`context ${c}`); return c; },
-    async isolatedContexts() { return [...isolated]; },
-    extCreate: extension ? async (windowId, url) => {
-      const t = add(url, windowId);
-      log.push(`extension tab ${url.startsWith('about:blank#crek-') ? 'marker' : url} -> w${windowId}`);
-      return { tab_id: 1000 + t.n, window_id: windowId, n: t.n };
-    } : undefined,
-    async extensionId() { return extension ? 'extid' : null; },
-    async tabNumberOf(id) { return tabNumber(targets.find((t) => t.target_id === id)?.title); },
-    async sleep() {},
-    async lock() { log.push('lock'); return async () => { log.push('unlock'); }; },
-  };
-  return d;
+// A stand-in for chrome-shared-window: appends its argv and port to $FAKE_LOG, answers from $FAKE_MODE.
+const FAKE = `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, port: process.env.CS_CHROME_PORT ?? null }) + '\\n');
+const mode = process.env.FAKE_MODE || 'ok';
+const out = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
+if (mode === 'old') { console.error('chrome-shared-window: unknown option --owner'); process.exit(2); }
+if (mode === 'down') { console.error('chrome-shared-window: the shared Chrome did not answer (ports 9226 and 9227).'); process.exit(1); }
+const cmd = args[0];
+const at = (k) => args[args.indexOf(k) + 1];
+if (cmd === 'open') {
+  const id = at('--role') === 'work' ? 'crek-work' : 'crek-scan-' + at('--name');
+  const urls = []; args.forEach((a, i) => { if (a === '--url') urls.push(args[i + 1]); if (a === '--file') urls.push('file://' + args[i + 1]); });
+  out({ anchor: id, mode: args.includes('--isolated') ? 'isolated' : 'shared', owner: 'crek', role: at('--role'), created: true, window_id: 7, anchor_tab: 40, warnings: [],
+    tabs: urls.map((u, i) => (u.includes('fail') ? { target_id: null, tab: null, url: u, error: 'net::ERR_NAME_NOT_RESOLVED', closed: true, warnings: [] }
+      : { target_id: 'T' + i, tab: u === 'about:blank' ? null : 41 + i, url: u, route: 'extension', error: null, closed: false, warnings: [] })) });
+}
+if (cmd === 'tabs') {
+  if (mode === 'none') { console.error('chrome-shared-window: no window with anchor x is open'); process.exit(3); }
+  out({ anchor: { id: at('--anchor'), mode: mode === 'shared-scan' ? 'shared' : 'isolated' }, tabs: [] });
+}
+if (cmd === 'close') {
+  if (mode === 'none') { console.error('chrome-shared-window: no window with anchor x is open'); process.exit(3); }
+  if (args.includes('--if-empty')) out(mode === 'busy' ? { closed: [], kept: [], missing: [], left: [{ tab: 12, url: 'https://form.example/' }], anchor_closed: false } : { closed: [], kept: [], missing: [], left: [], anchor_closed: true });
+  out({ closed: [{ tab: 1 }, { tab: 2 }], kept: [], missing: [], anchor_closed: true });
+}
+if (cmd === 'list') out([{ id: 'crek-work', owner: 'crek', role: 'work', tabs: 2, tab: 40, legacy: null }, { id: 'crek-scan-20261210-2130', owner: 'crek', role: 'scan', tabs: 0, legacy: 'crek' }]);
+process.exit(2);
+`;
+
+/** A fake chrome-shared plugin of `version` in `dir`: <dir>/cs/bin/chrome-shared-window and its plugin.json. */
+function fakePlugin(dir, version, body = FAKE) {
+  mkdirSync(join(dir, 'cs', 'bin'), { recursive: true });
+  mkdirSync(join(dir, 'cs', '.claude-plugin'), { recursive: true });
+  if (version !== null) writeFileSync(join(dir, 'cs', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'chrome-shared', version }));
+  const bin = join(dir, 'cs', 'bin', 'chrome-shared-window');
+  writeFileSync(bin, body);
+  return bin;
 }
 
-test('helpers: tab numbers, scan names, anchors, URLs, markers', () => {
+function sandbox(mode = 'ok', version = '1.9.0') {
+  const dir = mkdtempSync(join(tmpdir(), 'crek-win-'));
+  const bin = fakePlugin(dir, version);
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  const env = { ...process.env, CS_WINDOW_BIN: bin, FAKE_LOG: log, FAKE_MODE: mode, CS_CHROME_PORT: '1', CS_PROXY_PORT: '1' };
+  const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a], { encoding: 'utf8', env, cwd: dir });
+  const calls = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { dir, env, run, calls, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('helpers: tab numbers, scan names, URLs, markers', () => {
   assert.equal(tabNumber('[21] Senior DevOps'), 21);
-  assert.equal(tabNumber('CREK work window — do not close'), null);
+  assert.equal(tabNumber('chrome-shared window crek-work — crek'), null);
   assert.equal(validScanName('crek-scan-20261117-0930'), true);
   for (const bad of ['', 'a', '../x', 'crek scan', 'x'.repeat(81), null]) assert.equal(validScanName(bad), false, String(bad));
-  const work = anchorUrl('work');
-  assert.match(work, /^file:\/\/.*\/crek-work-anchor\.html$/);
-  const scan = anchorUrl('scan', 'crek-scan-20261117-0930');
-  assert.match(scan, /crek-anchor\.html\?scan=crek-scan-20261117-0930$/);
-  assert.equal(isWorkAnchor({ type: 'page', url: work }), true);
-  assert.equal(isWorkAnchor({ type: 'page', url: 'file:///old/version/assets/crek-work-anchor.html' }), true, 'an older plugin version\'s anchor counts');
-  assert.equal(isWorkAnchor({ type: 'page', url: 'https://evil.example/crek-work-anchor.html' }), false, 'only a local file');
-  assert.equal(isWorkAnchor({ type: 'other', url: work }), false);
-  assert.equal(isScanAnchor({ type: 'page', url: scan }, 'crek-scan-20261117-0930'), true);
-  assert.equal(isScanAnchor({ type: 'page', url: scan }, 'crek-scan-20261117-0931'), false);
-  assert.equal(isScanAnchor({ type: 'page', url: 'file:///x/crek-anchor.html' }, 'crek-scan-20261117-0930'), false);
   assert.equal(openableUrl('https://justjoin.it/a'), 'https://justjoin.it/a');
-  assert.equal(openableUrl('file:///home/u/CV/cv.pdf'), 'file:///home/u/CV/cv.pdf');
+  assert.equal(openableUrl('file:///home/u/cv.pdf'), 'file:///home/u/cv.pdf');
   assert.throws(() => openableUrl('javascript:alert(1)'), /refusing/);
   assert.throws(() => openableUrl('data:text/html,x'), /refusing/);
   assert.match(marker(() => 0.5), /^about:blank#crek-[a-z0-9]+-[a-z0-9]+$/);
-  assert.notEqual(marker(), marker());
 });
 
-test('the anchor pages exist and hold no scripts', () => {
-  for (const f of ['crek-work-anchor.html', 'crek-anchor.html']) {
-    const html = readFileSync(join(ASSETS, f), 'utf8');
-    assert.doesNotMatch(html, /<script/i, f);
-    assert.match(html, /<title>CREK .*do not close<\/title>/, f);
+test('the window orders: the work window for the whole browser, a scan\'s window isolated, under fixed ids', () => {
+  assert.equal(scanWindowName('crek-scan-20261210-2130'), '20261210-2130');
+  assert.equal(scanAnchorId('crek-scan-20261210-2130'), 'crek-scan-20261210-2130', 'the anchor id is the scan\'s own name');
+  assert.equal(scanAnchorId('my-scan'), 'crek-scan-my-scan');
+  assert.deepEqual(workArgs(['https://a.example/', 'file:///home/u/cv.pdf']),
+    ['open', '--owner', 'crek', '--role', 'work', '--scope', 'browser', '--shared', '--url', 'https://a.example/', '--file', '/home/u/cv.pdf', '--json']);
+  assert.deepEqual(scanArgs('crek-scan-20261210-2130'),
+    ['open', '--owner', 'crek', '--role', 'scan', '--name', '20261210-2130', '--scope', 'browser', '--isolated', '--json']);
+  assert.deepEqual(urlArgs(['about:blank']), ['--url', 'about:blank']);
+});
+
+test('the port: chrome-shared\'s own default is left to chrome-shared; any other port is the only one it may use', () => {
+  assert.equal(csEnv(9226, { A: '1' }).CS_CHROME_PORT, undefined);
+  assert.equal(csEnv(null, { A: '1' }).CS_CHROME_PORT, undefined);
+  assert.deepEqual([csEnv(9341, {}).CS_CHROME_PORT, csEnv(9341, {}).CS_PROXY_PORT], ['9341', '9341']);
+  // This test runs without CS_CHROME_PORT (or with it): the list never falls back to 9226 when it is set.
+  if (process.env.CS_CHROME_PORT) assert.ok(!CHROME_SHARED_PORTS.includes(9226) || process.env.CS_CHROME_PORT === '9226');
+  else assert.deepEqual(CHROME_SHARED_PORTS, [9226, 9227]);
+  const r = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(pathToFileURL(SCRIPT).href)}).then((m) => console.log(JSON.stringify(m.CHROME_SHARED_PORTS)))`],
+    { encoding: 'utf8', env: { ...process.env, CS_CHROME_PORT: '9341', CS_PROXY_PORT: '' } });
+  assert.equal(r.stdout.trim(), '[9341]');
+  const cdp = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(pathToFileURL(join(ASSETS, 'crek-cdp.mjs')).href)}).then((m) => console.log(JSON.stringify(m.PORTS)))`],
+    { encoding: 'utf8', env: { ...process.env, CS_CHROME_PORT: '9341', CS_PROXY_PORT: '9342' } });
+  assert.equal(cdp.stdout.trim(), '[9341,9342]');
+});
+
+test('chrome-shared-window is found on PATH, or where CS_WINDOW_BIN says', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crek-path-'));
+  try {
+    writeFileSync(join(dir, 'chrome-shared-window'), '');
+    assert.equal(findCsWindow({ PATH: `/nonexistent:${dir}` }), join(dir, 'chrome-shared-window'));
+    assert.equal(findCsWindow({ PATH: '/nonexistent' }), null);
+    assert.equal(findCsWindow({ PATH: dir, CS_WINDOW_BIN: '/x/y' }), '/x/y');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI work: one order to chrome-shared, the anchor line for the agents, a tab per URL / file', () => {
+  const sb = sandbox();
+  try {
+    const r = sb.run('work', '--url', 'https://form.example/apply', '--file', 'cv.pdf');
+    assert.equal(r.status, 0, r.stderr);
+    const [call] = sb.calls();
+    assert.deepEqual(call.args, ['open', '--owner', 'crek', '--role', 'work', '--scope', 'browser', '--shared',
+      '--url', 'https://form.example/apply', '--file', join(sb.dir, 'cv.pdf'), '--json']);
+    assert.match(r.stdout, /^work window: window 7 \(opened now, in the background\), anchor \[40\]$/m);
+    assert.match(r.stdout, /^chrome-shared anchor: crek-work$/m);
+    assert.match(r.stdout, /^\[41\] \| https:\/\/form\.example\/apply$/m);
+  } finally { sb.done(); }
+});
+
+test('CLI scan: the scan\'s window by its name; a failed URL is reported and exits 1', () => {
+  const sb = sandbox();
+  try {
+    const r = sb.run('scan', '--name', 'crek-scan-20261210-2130', '--url', 'https://board.example/');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(sb.calls()[0].args.slice(0, 9), ['open', '--owner', 'crek', '--role', 'scan', '--name', '20261210-2130', '--scope', 'browser']);
+    assert.match(r.stdout, /^chrome-shared anchor: crek-scan-20261210-2130$/m);
+    const f = sb.run('scan', '--name', 'crek-scan-20261210-2130', '--url', 'https://fail.example/');
+    assert.equal(f.status, 1);
+    assert.match(f.stdout, /error: net::ERR_NAME_NOT_RESOLVED/);
+  } finally { sb.done(); }
+});
+
+test('CLI close-scan: only an isolated window, the whole of it; close-work: only when empty', () => {
+  let sb = sandbox();
+  try {
+    const r = sb.run('close-scan', '--name', 'crek-scan-20261210-2130');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(sb.calls().map((c) => c.args.slice(0, 3)), [['tabs', '--anchor', 'crek-scan-20261210-2130'], ['close', '--anchor', 'crek-scan-20261210-2130']]);
+    assert.match(r.stdout, /closed 3 tab\(s\) of scan crek-scan-20261210-2130, the anchor last/);
+    const w = sb.run('close-work');
+    assert.deepEqual(sb.calls().at(-1).args, ['close', '--anchor', 'crek-work', '--if-empty', '--json']);
+    assert.match(w.stdout, /closed the work window/);
+  } finally { sb.done(); }
+  sb = sandbox('shared-scan');
+  try {
+    const r = sb.run('close-scan', '--name', 'crek-scan-20261210-2130');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /not in an isolated context/);
+    assert.equal(sb.calls().length, 1, 'nothing closed');
+  } finally { sb.done(); }
+  sb = sandbox('busy');
+  try {
+    assert.match(sb.run('close-work').stdout, /kept the work window — still open in it: \[12\]/);
+  } finally { sb.done(); }
+  sb = sandbox('none');
+  try {
+    assert.match(sb.run('close-scan', '--name', 'crek-scan-20261210-2130').stdout, /no window of scan .* is open/);
+    assert.match(sb.run('close-work').stdout, /no work window is open/);
+  } finally { sb.done(); }
+});
+
+test('CLI status lists CREK\'s windows through chrome-shared, an older CREK\'s ones marked', () => {
+  const sb = sandbox();
+  try {
+    const r = sb.run('status');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(sb.calls()[0].args, ['list', '--all', '--owner', 'crek', '--json']);
+    assert.match(r.stdout, /work window crek-work: 2 tab\(s\) besides the anchor, anchor \[40\]/);
+    assert.match(r.stdout, /scan window crek-scan-20261210-2130: 0 tab\(s\) besides the anchor \(opened by CREK before 1.14\)/);
+  } finally { sb.done(); }
+});
+
+test('versions: the comparison CREK\'s requirement rests on', () => {
+  assert.equal(CS_MIN_VERSION, '1.9.0');
+  assert.equal(compareVersions('1.9.0', '1.9.0'), 0);
+  assert.equal(compareVersions('1.8.2', '1.9.0'), -1);
+  assert.equal(compareVersions('1.10.0', '1.9.0'), 1, 'numbers, not strings');
+  assert.equal(compareVersions('2.0', '1.9.0'), 1);
+  assert.equal(compareVersions('1.9', '1.9.0'), 0);
+});
+
+test('chrome-shared\'s version is read next to the chrome-shared-window found; older than 1.9.0 or missing is a problem with the fix', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crek-csv-'));
+  try {
+    const bin = fakePlugin(dir, '1.8.0');
+    assert.deepEqual(chromeSharedVersion({ CS_WINDOW_BIN: bin }), { bin, version: '1.8.0' });
+    // The bin/ directory on PATH, as Claude Code puts it there.
+    assert.deepEqual(chromeSharedVersion({ PATH: join(dir, 'cs', 'bin') }), { bin, version: '1.8.0' });
+    // A symlink to it: the plugin.json of the real place counts.
+    symlinkSync(bin, join(dir, 'link'));
+    assert.equal(chromeSharedVersion({ CS_WINDOW_BIN: join(dir, 'link') }).version, '1.8.0');
+    assert.match(chromeSharedProblem({ bin, version: '1.8.0' }), /chrome-shared 1\.8\.0 is too old — CREK needs chrome-shared >= 1\.9\.0.*claude plugin update chrome-shared@claudeholic-plugins/);
+    assert.equal(chromeSharedProblem({ bin, version: '1.9.0' }), null);
+    assert.equal(chromeSharedProblem({ bin, version: '1.10.2' }), null);
+    assert.match(chromeSharedProblem({ bin: null, version: null }), /not installed or not enabled.*claude plugin install chrome-shared@claudeholic-plugins/);
+    assert.match(chromeSharedProblem({ bin, version: null }), /cannot be read/);
+    assert.deepEqual(chromeSharedVersion({ PATH: '/nonexistent' }), { bin: null, version: null });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the plugin manifest declares chrome-shared >= 1.9.0 as a dependency', () => {
+  const m = JSON.parse(readFileSync(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), 'utf8'));
+  assert.deepEqual(m.dependencies, [{ name: 'chrome-shared', marketplace: 'claudeholic-plugins', version: `>=${CS_MIN_VERSION}` }]);
+});
+
+test('chrome-shared missing, too old or its browser down: exit 1 with the reason; nothing is asked of an old one', () => {
+  let sb = sandbox('ok', '1.8.1');
+  try {
+    const r = sb.run('work');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /chrome-shared 1\.8\.1 is too old — CREK needs chrome-shared >= 1\.9\.0/);
+    assert.match(r.stderr, /claude plugin update chrome-shared@claudeholic-plugins/);
+    assert.deepEqual(sb.calls(), [], 'the old chrome-shared-window is never run');
+  } finally { sb.done(); }
+  sb = sandbox('old');
+  try {
+    const r = sb.run('work');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /chrome-shared is too old.*>= 1\.9\.0/);
+  } finally { sb.done(); }
+  sb = sandbox('down');
+  try {
+    const r = sb.run('work');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /did not answer/);
+  } finally { sb.done(); }
+  const r = spawnSync(process.execPath, [SCRIPT, 'work'], { encoding: 'utf8', env: { ...process.env, CS_WINDOW_BIN: '', PATH: '/nonexistent' } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /chrome-shared is not installed or not enabled.*claude plugin install/);
+});
+
+test('openWorkTab and openScanTab: a tab of the script\'s own, on about:blank or a file', async () => {
+  const sb = sandbox();
+  const keep = { ...process.env };
+  try {
+    Object.assign(process.env, { CS_WINDOW_BIN: sb.env.CS_WINDOW_BIN, FAKE_LOG: sb.env.FAKE_LOG, FAKE_MODE: 'ok' });
+    const { openWorkTab, openScanTab } = await import('../assets/crek-window.mjs');
+    const t = await openWorkTab(9341);
+    assert.deepEqual([t.id, t.tab, t.webSocketDebuggerUrl], ['T0', null, 'ws://127.0.0.1:9341/devtools/page/T0']);
+    assert.deepEqual(sb.calls()[0], { args: workArgs(['about:blank']), port: '9341' });
+    await openWorkTab(9341, 'file:///tmp/cv.html');
+    assert.deepEqual(sb.calls()[1].args.slice(-3), ['--file', '/tmp/cv.html', '--json']);
+    const s = await openScanTab(9341, 'crek-scan-20261210-2130');
+    assert.equal(s.id, 'T0');
+    assert.deepEqual(sb.calls()[2].args, scanArgs('crek-scan-20261210-2130', ['about:blank']));
+    await assert.rejects(openWorkTab(9341, 'https://fail.example/'), /net::ERR_NAME_NOT_RESOLVED/);
+  } finally {
+    for (const k of ['CS_WINDOW_BIN', 'FAKE_LOG', 'FAKE_MODE']) if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k];
+    sb.done();
   }
 });
 
-test('the work window opens once, behind the user\'s window, and is found again by its anchor', async () => {
-  const d = fakeBrowser();
-  const a = await ensureWork(d);
-  assert.equal(a.created, true);
-  assert.deepEqual(d.log, ['lock', `create ${anchorUrl('work')} new-window no-focus -> w100`, 'unlock']);
-  const b = await ensureWork(d);
-  assert.equal(b.created, false);
-  assert.equal(b.window_id, a.window_id);
-  assert.equal(d.log.filter((l) => l.startsWith('create')).length, 1);
-});
-
-test('two work windows (two sessions at once): the first is used and a warning says so', async () => {
-  const d = fakeBrowser();
-  await d.create({ url: anchorUrl('work'), newWindow: true, focus: false });
-  await d.create({ url: 'file:///other/version/crek-work-anchor.html', newWindow: true, focus: false });
-  const a = await ensureWork(d);
-  assert.equal(a.window_id, 100);
-  assert.match(a.warnings[0], /2 work windows/);
-});
-
-test('a work tab goes into the work window through the extension: no focus change, never the user\'s window', async () => {
-  const d = fakeBrowser({ steal: 5 }); // the user keeps clicking into their own window
-  const r = await openInWork(d, 'https://boards.greenhouse.io/x/jobs/1');
-  assert.equal(r.route, 'extension');
-  assert.equal(r.window_id, 100);
-  const t = d.all.find((x) => x.target_id === r.target_id);
-  assert.equal(t.window, 100);
-  assert.equal(t.url, 'https://boards.greenhouse.io/x/jobs/1');
-  assert.equal(r.tab, t.n);
-  assert.ok(!d.log.some((l) => l.startsWith('activate')), d.log.join('\n'));
-  assert.ok(d.log.includes('extension tab marker -> w100'));
-  assert.equal(d.all.filter((x) => x.window === 1).length, 1, 'nothing new in the user\'s window');
-  assert.deepEqual(r.warnings, []);
-});
-
-test('openInWork without a URL leaves the tab on about:blank (the scripts\' own tabs)', async () => {
-  const d = fakeBrowser();
-  const r = await openInWork(d, null);
-  assert.equal(r.url, 'about:blank');
-  assert.ok(!d.log.some((l) => l.startsWith('navigate')));
-});
-
-test('without the extension: a background tab, and when it lands elsewhere the work window is brought forward once', async () => {
-  let d = fakeBrowser({ extension: false });
-  await ensureWork(d); // focus: false — the user's window stays the last active one
-  let r = await openInWork(d, 'https://example.org/form');
-  assert.equal(r.route, 'activate');
-  assert.match(r.warnings.join(' '), /brought to the front/);
-  assert.equal(d.all.find((x) => x.target_id === r.target_id).window, 100);
-  assert.equal(d.all.filter((x) => x.window === 1).length, 1, 'the stray tab was closed');
-
-  d = fakeBrowser({ extension: false });
-  const work = await ensureWork(d);
-  await d.activate(work.anchor.target_id); // the work window happens to be the last active one
-  r = await openInWork(d, 'https://example.org/form', { work });
-  assert.equal(r.route, 'background');
-  assert.deepEqual(r.warnings, []);
-});
-
-test('without the extension, a tab that keeps landing elsewhere is closed and the error has code 3', async () => {
-  const d = fakeBrowser({ extension: false, steal: 2 });
-  await assert.rejects(openInWork(d, 'https://example.org/form'), (err) => err.code === 3 && /outside the work window/.test(err.message));
-  assert.deepEqual(d.all.filter((x) => x.window === 1).map((x) => x.target_id), ['user-1'], 'no tab of ours left in the user\'s window');
-});
-
-test('extOpenIn: null without the extension, the extension\'s errors become warnings', async () => {
-  assert.equal(await extOpenIn(fakeBrowser({ extension: false }), 100, 'https://x.example/'), null);
-  const d = fakeBrowser();
-  d.extCreate = async () => { throw new Error('no tabs API'); };
+test('extOpenIn (the batch window): null without the extension, the extension\'s errors become warnings', async () => {
+  const fake = (extCreate) => ({ extCreate, async targets() { return []; }, async sleep() {}, async close() {} });
+  assert.equal(await extOpenIn(fake(undefined), 100, 'https://x.example/'), null);
   const warnings = [];
-  assert.equal(await extOpenIn(d, 100, 'https://x.example/', warnings), null);
+  assert.equal(await extOpenIn(fake(async () => { throw new Error('no tabs API'); }), 100, 'https://x.example/', warnings), null);
   assert.match(warnings[0], /no tabs API/);
 });
 
-test('a scan\'s window: a context of its own, the anchor in a new window without the focus, tabs in the background', async () => {
-  const d = fakeBrowser();
-  const name = 'crek-scan-20261117-0930';
-  const s = await ensureScan(d, name);
-  assert.equal(s.created, true);
-  assert.equal(s.context_id, 'ctx-1');
-  assert.deepEqual(d.log.slice(0, 3), ['lock', 'context ctx-1', `create ${anchorUrl('scan', name)} new-window no-focus in ctx-1 -> w100`]);
-  const again = await ensureScan(d, name);
-  assert.equal(again.created, false);
-  assert.equal(d.log.filter((l) => l.startsWith('context')).length, 1, 'one context per scan');
-  const r = await openInScan(d, name, 'https://justjoin.it/x', { scan: again });
-  assert.equal(r.window_id, s.window_id);
-  assert.ok(d.log.at(-1).startsWith('create https://justjoin.it/x bg in ctx-1 -> w100'), d.log.at(-1));
-  assert.deepEqual(r.warnings, []);
-  // another scan: another context and window
-  const other = await ensureScan(d, 'crek-scan-20261117-1200');
-  assert.notEqual(other.context_id, s.context_id);
-  await assert.rejects(ensureScan(d, '../etc'), /not a scan name/);
-});
-
-test('close-scan closes the scan\'s own tabs, the anchor last, and nothing else; no context is disposed', async () => {
-  const d = fakeBrowser();
-  const name = 'crek-scan-20261117-0930';
-  const s = await ensureScan(d, name);
-  await openInScan(d, name, 'https://justjoin.it/a', { scan: s });
-  await openInScan(d, name, 'https://nofluffjobs.com/b', { scan: s });
-  const otherScan = await ensureScan(d, 'crek-scan-20261117-1200');
-  await openInWork(d, 'https://example.org/form');
-  const before = d.all.length;
-  const r = await closeScan(d, name);
-  assert.deepEqual(r, { closed: 3, anchor: true });
-  assert.equal(d.all.length, before - 3);
-  const closes = d.log.filter((l) => l.startsWith('close'));
-  assert.equal(closes.at(-1), `close ${s.anchor.target_id}`, 'the anchor last');
-  assert.ok(d.all.some((t) => t.target_id === otherScan.anchor.target_id), 'another scan stays');
-  assert.ok(d.all.some((t) => t.target_id === 'user-1'), 'the user\'s tab stays');
-  assert.ok(!d.log.some((l) => /dispose/i.test(l)));
-  assert.deepEqual(await closeScan(d, name), { closed: 0, anchor: false });
-});
-
-test('close-scan refuses an anchor that sits in the user\'s profile', async () => {
-  const d = fakeBrowser();
-  const name = 'crek-scan-20261117-0930';
-  await d.create({ url: anchorUrl('scan', name), background: true }); // default context
-  await assert.rejects(closeScan(d, name), /not in an isolated context/);
-  assert.ok(!d.log.some((l) => l.startsWith('close')));
-});
-
-test('close-work closes only an empty work window and names what is left', async () => {
-  const d = fakeBrowser();
-  const r1 = await openInWork(d, 'https://example.org/form');
-  let r = await closeWork(d);
-  assert.equal(r.closed, false);
-  assert.deepEqual(r.left.map((x) => x.tab), [r1.tab]);
-  await d.close(r1.target_id);
-  r = await closeWork(d);
-  assert.equal(r.closed, true);
-  assert.equal(d.all.filter(isWorkAnchor).length, 0);
-  assert.deepEqual(await closeWork(d), { closed: false, left: [] });
-});
-
-test('status: the work window, the scans by name, and whether the extension is there', async () => {
-  const d = fakeBrowser();
-  await openInWork(d, 'https://example.org/form');
-  const s0 = await ensureScan(d, 'crek-scan-20261117-0930');
-  await openInScan(d, 'crek-scan-20261117-0930', 'https://justjoin.it/a', { scan: s0 });
-  await d.create({ url: 'file:///x/crek-anchor.html', background: true }); // an old-style anchor: not a scan of this script
-  const s = await status(d);
-  assert.deepEqual(s.work.map((w) => w.tabs), [2]);
-  assert.deepEqual(s.scans.map((x) => [x.name, x.tabs]), [['crek-scan-20261117-0930', 2]]);
-  assert.equal(s.extension, 'extid');
-});
-
-test('the lock: one holder at a time, a stale lock is taken over', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'crek-test-window-'));
-  try {
-    const release = await takeLock('w', { dir });
-    await assert.rejects(takeLock('w', { dir, waitMs: 200 }), /holds/);
-    await release();
-    const again = await takeLock('w', { dir, waitMs: 200 });
-    await again();
-    mkdirSync(join(dir, 'old.lock'));
-    const past = new Date(Date.now() - 60000);
-    utimesSync(join(dir, 'old.lock'), past, past);
-    const taken = await takeLock('old', { dir, waitMs: 200 });
-    await taken();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test('CREK opens no anchored window itself any more, and ships no anchor page of its own', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.doesNotMatch(src, /newWindow:\s*true/);
+  assert.doesNotMatch(src, /createBrowserContext/);
+  for (const f of ['crek-work-anchor.html', 'crek-anchor.html']) assert.equal(existsSync(join(ASSETS, f)), false, f);
 });
 
 test('no CREK script disposes a browser context or closes the browser', () => {
@@ -283,13 +290,17 @@ test('no CREK script disposes a browser context or closes the browser', () => {
   }
 });
 
-test('CLI: usage errors exit 2 before any browser is contacted', () => {
-  const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a], { encoding: 'utf8' });
-  for (const args of [[], ['frobnicate'], ['scan'], ['scan', '--name', '../x'], ['close-scan'],
-    ['work', '--url', 'javascript:alert(1)'], ['scan', '--name', 'crek-scan-20261117-0930', '--url', 'file:///etc/passwd'],
-    ['status', '--url', 'https://x.example/'], ['work', '--port', 'abc'], ['work', '--bogus']]) {
-    const r = run(...args);
-    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
-    assert.match(r.stderr, /usage:/);
-  }
+test('CLI: usage errors exit 2 before chrome-shared is asked', () => {
+  const sb = sandbox();
+  try {
+    for (const args of [[], ['frobnicate'], ['scan'], ['scan', '--name', '../x'], ['close-scan'],
+      ['work', '--url', 'javascript:alert(1)'], ['scan', '--name', 'crek-scan-20261117-0930', '--url', 'file:///etc/passwd'],
+      ['scan', '--name', 'crek-scan-20261117-0930', '--file', 'cv.pdf'],
+      ['status', '--url', 'https://x.example/'], ['work', '--port', 'abc'], ['work', '--bogus']]) {
+      const r = sb.run(...args);
+      assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+      assert.match(r.stderr, /usage:/);
+    }
+    assert.deepEqual(sb.calls(), []);
+  } finally { sb.done(); }
 });

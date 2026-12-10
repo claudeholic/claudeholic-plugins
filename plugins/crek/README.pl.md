@@ -73,7 +73,7 @@ uprawnieniach.
 | Linux — dla `chrome-shared` | `chrome-shared` korzysta z narzędzi linuksowych i nie obsługuje macOS ani Windows; własne skrypty CREK nie są związane z Linuksem. Pod WSL działa (potwierdził to użytkownik w grudniu 2026) | w praktyce zawsze: skanowanie, formularze i sprawdzanie zamknięcia działają w tej przeglądarce |
 | [Claude Code](https://code.claude.com) z własnym kontem | uruchamia skille | zawsze |
 | Node.js **>= 22.13** | skrypty (wbudowane `fetch`, `WebSocket`, `node:sqlite`) | zawsze (bez SQLite wystarczy >= 22) |
-| plugin `chrome-shared` **>= 1.3.2** | przeglądarka, w której CREK czyta portale i wypełnia formularze (port CDP 9226, numery kart `[N]`) | zawsze — instaluje się jako zależność |
+| plugin `chrome-shared` **>= 1.9.0** | przeglądarka, w której CREK czyta portale i wypełnia formularze (port CDP 9226, numery kart `[N]`); od CREK 1.14 otwiera też okno robocze i okna skanu CREK (`chrome-shared-window open --owner crek`) | zawsze — wymóg twardy: instaluje się jako zależność (`plugin.json` wymaga `>=1.9.0`); przy starszym CREK pozostaje wyłączony, a `crek-config-check` podaje, co uruchomić: `claude plugin update chrome-shared@claudeholic-plugins`, potem `/reload-plugins` |
 | Python 3 | buduje warianty CV (`assets/cv-template/build_cv.py`) | do dopasowywania CV |
 | `pdftotext` (poppler-utils) | czyta główne CV i tekst zbudowanego CV | zalecany — bez niego CV jest czytane w przeglądarce |
 | LibreOffice (`soffice`) | eksportuje główne CV do PDF z edytowanego `.doc` / `.docx` (`cv.master_source`) | opcjonalnie |
@@ -222,10 +222,15 @@ W chrome-shared CREK trzyma swoją pracę z dala od Ciebie, w trzech rodzajach o
 | **Skanu** (jedno na skan) | portale bez logowania w czasie skanu; zamykane na koniec skanu | osobny, izolowany kontekst (zgody na cookies klikane tam nie trafiają do profilu chrome-shared) |
 
 Okno robocze i okno skanu otwierają się **pod oknem, w którym pracujesz**, i nie zabierają
-fokusu; karty otwierają się w nich w tle. Pierwsza karta okna roboczego („CREK work window”)
-i pierwsza karta okna skanu („CREK Anchor”) trzymają okno otwarte — zostaw je. Działa to dzięki
-rozszerzeniu chrome-shared, które numeruje karty (`assets/crek-window.mjs`); bez niego karty też
-trafiają do okna roboczego, ale przez wyciągnięcie go na wierzch. Zapasowa przeglądarka z Twoim
+fokusu; karty otwierają się w nich w tle. CREK zamawia je w chrome-shared (od CREK 1.14,
+chrome-shared >= 1.9.0), który otwiera każde okno z kotwicą: pierwsza karta to strona kotwicy
+chrome-shared z właścicielem (crek), przeznaczeniem okna (work, scan) i sesją, która je otworzyła.
+Trzyma ona okno otwarte — zostaw ją. Okna mają stałe identyfikatory kotwic, `crek-work` i nazwę
+skanu (`crek-scan-RRRRMMDD-GGMM`); agenci CREK dostają je jako linię `chrome-shared anchor: <id>`.
+Działają przy każdym ustawieniu `window.mode` w chrome-shared. Okna otwarte przez starszy CREK
+(pierwsza karta „CREK work window” albo „CREK Anchor”) działają dalej, dopóki nie zostaną
+zamknięte. Karty trafiają do właściwego okna dzięki rozszerzeniu chrome-shared, które numeruje
+karty; bez niego — przez wyciągnięcie okna na wierzch. Zapasowa przeglądarka z Twoim
 profilem dostaje jedną kartę w tle w oknie, którego używałeś ostatnio, bez własnego okna CREK.
 
 ## Portale i praca poza Polską

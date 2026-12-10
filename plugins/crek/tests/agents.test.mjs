@@ -12,6 +12,7 @@ import {
   agentPlan, agentProblems, syncAgents, renderAgent, familyAlias, ROLES, MODEL_ALIASES, DEFAULT_MODEL,
   MARKER, PLUGIN_ROOT,
 } from '../assets/crek-agents.mjs';
+import './fixtures/chrome-shared-env.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../assets/crek-agents.mjs', import.meta.url));
 const CHECK = fileURLToPath(new URL('../assets/crek-config-check.mjs', import.meta.url));

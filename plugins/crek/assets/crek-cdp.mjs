@@ -12,7 +12,11 @@
  * Requires Node >= 22 (built-in WebSocket).
  */
 
-export const PORTS = [process.env.CS_CHROME_PORT, 9226, 9227, 9222].filter(Boolean).map(Number);
+// With CS_CHROME_PORT set (a test browser, another setup), only that port (and CS_PROXY_PORT, if
+// set) is tried — never the defaults behind its back.
+export const PORTS = process.env.CS_CHROME_PORT
+  ? [process.env.CS_CHROME_PORT, process.env.CS_PROXY_PORT].filter(Boolean).map(Number)
+  : [9226, 9227, 9222];
 export const COMMAND_TIMEOUT_MS = 30000;
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

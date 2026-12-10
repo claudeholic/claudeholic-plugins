@@ -431,6 +431,24 @@
           }
         }
       ]
+    },
+    {
+      "version": "1.14.0",
+      "steps": [
+        {
+          "id": "windows-from-chrome-shared",
+          "kind": "info",
+          "required": false,
+          "title": {
+            "en": "CREK's windows now come from chrome-shared (>= 1.9.0)",
+            "pl": "Okna CREK otwiera teraz chrome-shared (>= 1.9.0)"
+          },
+          "do": {
+            "en": "Nothing to set in crek.config.json. CREK's work window and scan windows are ordered from chrome-shared (chrome-shared-window open --owner crek), so chrome-shared must be 1.9.0 or newer — update it together with CREK. Their first tab is now chrome-shared's anchor page (owner crek), their anchor ids are crek-work and the scan's name, and CREK's agents get them as the line `chrome-shared anchor: <id>`; they work whatever chrome-shared's window.mode is. Windows an older CREK opened keep working until they are closed.",
+            "pl": "Nic do ustawienia w crek.config.json. Okno robocze i okna skanu CREK zamawia teraz w chrome-shared (chrome-shared-window open --owner crek), więc chrome-shared musi mieć wersję 1.9.0 lub nowszą — zaktualizuj go razem z CREK. Pierwsza karta tych okien to teraz strona kotwicy chrome-shared (właściciel crek), ich kotwice to crek-work i nazwa skanu, a agenci CREK dostają je jako linię `chrome-shared anchor: <id>`; działają przy każdym window.mode w chrome-shared. Okna otwarte przez starszy CREK działają, dopóki nie zostaną zamknięte."
+          }
+        }
+      ]
     }
   ]
 }

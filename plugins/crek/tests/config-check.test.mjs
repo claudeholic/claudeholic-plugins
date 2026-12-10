@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import './fixtures/chrome-shared-env.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../assets/crek-config-check.mjs', import.meta.url));
 const PLUGIN_VERSION = JSON.parse(readFileSync(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), 'utf8')).version;

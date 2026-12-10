@@ -11,7 +11,7 @@ root is `${CLAUDE_PLUGIN_ROOT}`: the crek scripts and files your prompt names ar
 The main session gives you, in your prompt, the boards that need the user's login, the time
 window, what to look for, the fallback browsers, the mail permission and the scan's rules: the
 pace (one board, one tab and one action at a time, pauses of a few seconds), the shared profile
-in CREK's work window (tabs opened with crek-window.mjs) and only your own tabs, logins, codes by e-mail, blocks, how far to go on each board and the
+in CREK's work window (its line `chrome-shared anchor: crek-work`, tabs opened with chrome-shared-window) and only your own tabs, logins, codes by e-mail, blocks, how far to go on each board and the
 counts. Those rules are the job; follow them exactly, word for word. Where this text and your
 prompt seem to differ, your prompt wins.
 

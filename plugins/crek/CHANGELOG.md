@@ -1,10 +1,49 @@
 # Changelog
 
-## Unreleased
+## 1.14.0 — 2026-12-10
 
+CREK's windows come from chrome-shared. **Needs chrome-shared >= 1.9.0** — a hard requirement.
+
+- **chrome-shared >= 1.9.0 required.** `plugin.json` declares the dependency with a version range
+  (`{"name": "chrome-shared", "marketplace": "claudeholic-plugins", "version": ">=1.9.0"}`): Claude
+  Code installs chrome-shared with CREK and keeps CREK disabled while an older one is installed.
+  CREK checks it itself as well (the version in the `plugin.json` next to the `chrome-shared-window`
+  on `PATH`): `crek-config-check.mjs`, which every skill starts with, reports an older or missing
+  chrome-shared as an error with what to run (`claude plugin update
+  chrome-shared@claudeholic-plugins`, then `/reload-plugins`), and `crek-window.mjs` refuses with the
+  same message. **No fallback**: the skills no longer open CREK's windows with `new_page` when the
+  script cannot — they stop and tell the user.
+
+- **The work window and the scan windows are ordered from chrome-shared**, the one place that
+  opens windows with an anchor: `assets/crek-window.mjs` asks `chrome-shared-window open --owner
+  crek --role work --scope browser --shared` (one work window for every session, as before) and
+  `--owner crek --role scan --name <the scan's name> --scope browser --isolated` (one isolated window
+  per scan, as before), and prints chrome-shared's answer. The commands (`work`, `scan`,
+  `close-scan`, `close-work`, `status`) and their output stay; `work` and `scan` add the line
+  `chrome-shared anchor: <id>`. CREK no longer opens windows or anchor pages of its own
+  (`crek-work-anchor.html` and `crek-anchor.html` are gone).
+- **Fixed anchor ids**: `crek-work` and, for a scan, its own name (`crek-scan-YYYYMMDD-HHMM`). The
+  first tab of both windows is chrome-shared's anchor page — owner crek, the purpose, the session
+  that opened it. The windows work whatever chrome-shared's `window.mode` is (anchors off too).
+- **Agents get the usual chrome-shared anchor line.** The prompts of the collecting, deep-read and
+  login-board agents of a scan and of parallel application agents (job-scan, apply) carry
+  `chrome-shared anchor: <id>`; the agents open tabs with `chrome-shared-window tab --anchor <id>`
+  and close them with `chrome-shared-window close-tab` (not `close_page`). So chrome-shared's rule
+  "an agent without an anchor asks for one" is met, and it no longer stops CREK's agents. When the
+  window is gone (exit 3: closed, a browser restart), an agent runs `crek-window.mjs work` / `scan
+  --name …` once — it reopens the window under the same id — and goes on, as before.
+- **Windows of an older CREK** (anchor pages `crek-work-anchor.html`, `crek-anchor.html?scan=…`)
+  are recognized by chrome-shared as `crek-work` / `crek-scan-…` and used until they are closed.
+- The batch window (`crek-batch-tabs.mjs`: table order, `check`, `--append-to`, `--replace`) is
+  unchanged and still has no anchor.
+- **Ports**: with `CS_CHROME_PORT` set, CREK's scripts (`crek-window.mjs`, `crek-cdp.mjs`) try only
+  that port and `CS_PROXY_PORT` — never 9226 / 9227 / 9222 behind its back (a test browser on
+  another port can no longer fall through to the user's).
+- Migration step 1.14.0 (info): update chrome-shared together with CREK.
 - **Docs**: README (EN/PL, *Operating system* and the requirements table) — CREK with
   `chrome-shared` works under WSL, confirmed by a user in December 2026; it no longer says
-  "should work, but has not been tested".
+  "should work, but has not been tested". *CREK's windows* and the requirements table describe the
+  windows ordered from chrome-shared (>= 1.9.0).
 
 ## 1.13.2 — 2026-11-22
 

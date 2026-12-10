@@ -84,7 +84,7 @@ import { redirectOf, landingText, landingPhrases } from './crek-landing.mjs';
 import { pruneBackups } from './crek-migrations.mjs';
 import { canonicalUrl } from './crek-refs.mjs';
 import { connect, listPages, closeTab, goto, sleep, isLinkedin, navigableUrl } from './crek-cdp.mjs';
-import { CHROME_SHARED_PORTS, findChromeSharedPort, openWorkTab, openInScan, cdpDriver, tabNumber, validScanName } from './crek-window.mjs';
+import { CHROME_SHARED_PORTS, findChromeSharedPort, openWorkTab, openScanTab, tabNumber, validScanName } from './crek-window.mjs';
 
 export const MIN_CHARS = 300;
 export const DEFAULT_DELAY_MS = 3000;
@@ -684,18 +684,9 @@ function realDriver(port, { scan } = {}) {
     pages: () => listPages(port),
     attach: (target) => connect(target.webSocketDebuggerUrl),
     async openTab() {
-      let id;
-      let ws;
-      if (scan) {
-        const w = await cdpDriver(port);
-        try { id = (await openInScan(w, scan, 'about:blank')).target_id; } finally { await w.release(); }
-        ws = `ws://127.0.0.1:${port}/devtools/page/${id}`;
-      } else {
-        const t = await openWorkTab(port); // in the background, in CREK's work window
-        id = t.id;
-        ws = t.webSocketDebuggerUrl;
-      }
-      return { id, page: await connect(ws) };
+      // In the background, in the scan's window or CREK's work window (ordered from chrome-shared).
+      const t = scan ? await openScanTab(port, scan) : await openWorkTab(port);
+      return { id: t.id, page: await connect(t.webSocketDebuggerUrl) };
     },
     goto: (page, url) => goto(page, url),
     closeTab: (id) => closeTab(port, id),

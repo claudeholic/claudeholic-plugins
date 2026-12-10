@@ -29,7 +29,9 @@ whether you may create portal accounts on your own (`conduct.account_creation`).
 
 Otherwise the check reports errors, gaps and staleness — a v1 config to migrate, a master CV that
 moved on since the inventory was built, a missing rate floor that quietly stops filtering
-anything. Act on what it says before scoring a single posting; notes about optional fields added
+anything. Act on what it says before scoring a single posting — an error that chrome-shared is
+missing or older than 1.9.0 (CREK's windows come from it) stops everything in the browser: tell
+the user the command it names and wait until it is fixed; notes about optional fields added
 in newer versions (e.g. `conduct.ai_use_question`, `conduct.account_creation`) are information,
 not blockers — mention them once and offer to set them. The full format is documented in `assets/crek.schema.json`; the split that matters is
 `criteria.blockers` (decidable from the posting, enforced mechanically) against `criteria.soft`
@@ -145,36 +147,47 @@ behind the window the user works in and never brought to the front. It is not th
 looks at batches in (the presentation window, *The batch window* in `references/reporting.md`) —
 nothing of an application is ever opened, closed or navigated there — and not an
 `isolatedContext`: chrome-shared's rule of a window per session (its `isolatedContext` default)
-does not apply to CREK's forms. Open every tab with
+does not apply to CREK's forms. CREK orders this window from chrome-shared (>= 1.9.0) as a
+program's window: its anchor id is always `crek-work`, its first tab is chrome-shared's anchor page
+(owner crek, purpose work), and it works whatever chrome-shared's `window.mode` is. Open every tab
+with
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" work --url <the posting or the form>
 ```
 
 which opens the work window when there is none and the URL as a background tab in it, and prints
-`[N] | url`. Then `list_pages`: the page with that `[N]` (or, before it has loaded, that URL) is
+the line `chrome-shared anchor: crek-work` and `[N] | url`. Then `list_pages`: the page with that `[N]` (or, before it has loaded, that URL) is
 yours — pass its `pageId` to every browser call, move on in it with `navigate_page`. Never
 `new_page` (it lands in the window the user used last, often the batch), never `select_page` with
 `bringToFront`. A link or a button that opens a new tab (an aggregator's "Apply") opens it in the
-same window: it is yours too. Exit 1 (no browser answers): any chrome-shared tool call starts the
-browser, then run it again; the script missing or failing otherwise — `new_page` with
-`background: true`, no `isolatedContext`, and tell the user where the tab landed.
+same window: it is yours too. Exit 1: when no browser answers, any chrome-shared tool call starts
+the browser — then run it again; when chrome-shared is missing or older than 1.9.0, the script
+says what to install or update and how (`claude plugin update chrome-shared@claudeholic-plugins`,
+then `/reload-plugins`) — stop and tell the user exactly that. There is no fallback: never
+`new_page` instead.
 
 **Several applications at once.** When you start agents to apply in parallel, every one works in
 the same work window, adding tabs there — no agent opens a window of its own. Paste this into the
 prompt of each, with the posting and the CV:
 
+> chrome-shared anchor: crek-work
+> Use the browser only as the chrome-shared:chrome-shared-default skill says.
 > Browser: the chrome-shared tools (`mcp__plugin_chrome-shared_browser__*`), in CREK's work
-> window — the shared logged-in profile. Open a tab only with `node
-> "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" work --url <URL>` — it prints `[N] | url`; then
-> `list_pages`, and the page with that `[N]` (or, before it has loaded, that URL) is yours: pass
-> its `pageId` to every browser call. Never `new_page`, never an `isolatedContext`, never
-> `select_page` with `bringToFront`, never a window of your own. Other agents work in the same
-> window: work only on the tabs you opened (a tab your form opened by itself is yours too), never
-> select, navigate, reload or close any other tab, never the window's first tab (CREK work
-> window). Close your tabs with `close_page` when you are done — except a form left for the user,
-> which stays open: report its `[N]` and why. LinkedIn, Indeed and any site in the user's login:
-> one tab and one action at a time, and only if no other agent is on that site now.
+> window — the shared logged-in profile; its anchor is the line above. Open a tab only with
+> `chrome-shared-window tab --anchor crek-work --url <URL>` (a local file: `--file <path>`) — it
+> prints `[N] | url`; then `list_pages`, and the page with that `[N]` (or, before it has loaded,
+> that URL) is yours: pass its `pageId` to every browser call. Never `new_page`, never an
+> `isolatedContext`, never `select_page` with `bringToFront`, never a window of your own. If it
+> says `no window with anchor crek-work is open` (exit 3), run `node
+> "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" work` once — it reopens CREK's work window under
+> the same anchor — and try again. Other agents work in the same window: work only on the tabs you
+> opened (a tab your form opened by itself is yours too), never select, navigate, reload or close
+> any other tab, never the window's first tab (its anchor). Close your tabs with
+> `chrome-shared-window close-tab --anchor crek-work --tab <N>` when you are done — except a form
+> left for the user, which stays open: report its `[N]` and why. LinkedIn, Indeed and any site in
+> the user's login: one tab and one action at a time, and only if no other agent is on that site
+> now.
 
 Read `references/ats-playbook.md` for the platform you are on (Ashby, Greenhouse, Traffit,
 Personio, eRecruiter, Pracuj.pl, LinkedIn, plain forms) and its known traps. Rules that always
@@ -225,9 +238,9 @@ apply:
 **Tabs:** before finishing, list the browser's tabs and close every tab you opened — the posting,
 the form, confirmation pages, CV/PDF previews — unless the form is intentionally left open for the
 user: then it stays where it is, in the work window, and you say so with its `[N]` ("form [N] in
-the CREK work window") — never move it into the batch window. The work window's first tab (CREK
-work window) is never closed by an agent; the main session closes the window once nothing else is
-in it (`crek-window.mjs close-work`, *When the window closes* in `references/reporting.md`).
+the CREK work window") — never move it into the batch window. The work window's first tab (its
+anchor, `crek-work`) is never closed by an agent; the main session closes the window once nothing
+else is in it (`crek-window.mjs close-work`, *When the window closes* in `references/reporting.md`).
 
 ### Accounts on job portals
 
