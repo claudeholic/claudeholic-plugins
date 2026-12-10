@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.15.0 — 2026-12-10
+
+The batch window comes from chrome-shared too. **Needs chrome-shared >= 1.10.0.**
+
+- **The batch of postings opens in a window ordered from chrome-shared** (`crek-batch-tabs.mjs
+  open`): `chrome-shared-window open --owner crek --role batch --name <time>-<random> --scope browser
+  --shared --front`. The window comes in front, as before, but its first tab is chrome-shared's
+  anchor page (owner crek, purpose batch), and it gets the virtual desktop and the icon of the
+  user's chrome-shared config like every window (the icon says CREK). The rows follow the anchor
+  in table order, the first posting is brought to the front at the end. The batch logic stays in
+  CREK: table order, `check` (the anchor counts as the window's own tab), `--append-to`,
+  `--replace`, the pace on signed-in boards. A batch window of this session left with nothing but
+  its anchor (replaced, ruled on, closed tab by tab) is closed by the next `open` or `close`.
+  When the rows cannot be kept in the window, the whole window goes again (exit 3, as before).
+- **No `new_page` fallback for a batch any more**: chrome-shared's browser not answering → start it
+  with a chrome-shared tool call and run again; chrome-shared missing or older than 1.10.0 → the
+  script says what to update. `crek-batch-tabs.mjs` uses chrome-shared's ports only (never 9222).
+- **A session that loaded a skill before an update finds the new way by itself.** A skill's text
+  carries the path of the CREK version it was loaded from, and the old version's scripts stay on
+  disk; a new `PreToolUse` hook on Bash (`hooks/stale-scripts`, plain sh, a few ms) refuses a
+  command that runs an older installed CREK's scripts and tells the session to load the skill again
+  — nobody has to tell it that CREK changed. Every skill says so under *Plugin root*.
+- Requirement raised to chrome-shared >= 1.10.0 (`plugin.json` dependency, `crek-config-check`,
+  `crek-window.mjs`, `crek-batch-tabs.mjs`). Migration step 1.15.0 (info).
+
 ## 1.14.0 — 2026-12-10
 
 CREK's windows come from chrome-shared. **Needs chrome-shared >= 1.9.0** — a hard requirement.

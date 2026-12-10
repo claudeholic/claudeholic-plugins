@@ -5,6 +5,8 @@ description: "Skanowanie portali z ofertami pracy (CREK): oferty zgodne z kryter
 
 **Plugin root: `${CLAUDE_PLUGIN_ROOT}`** — commands in `references/*.md` (and in the other CREK skills' references) write `${CLAUDE_PLUGIN_ROOT}`, which is filled in only in this file, not there and not in the Bash tool: always run them with the path above in its place.
 
+**After an update of CREK** the path above holds the new version; a command written from an earlier load of this skill (an older version's path) is refused by CREK's hook with the reason. Then load this skill again and follow its new text — the scripts and the rules may have changed. The same for prompts you prepared for agents.
+
 # Job scan — finding postings worth applying to
 
 Shares configuration and database with the `apply` skill (`crek.config.json` in the project
@@ -442,7 +444,7 @@ window* in `../apply/references/reporting.md`) — nothing of the scan ever open
 after a block, one tab of CREK's own in a fallback browser of `browser.browsers`.
 
 CREK does not open these windows itself: `assets/crek-window.mjs` **orders** them from chrome-shared
-(>= 1.9.0) as a program's windows, which works whatever chrome-shared's `window.mode` is. Each has
+(>= 1.10.0) as a program's windows, which works whatever chrome-shared's `window.mode` is. Each has
 a fixed anchor id, printed as the line `chrome-shared anchor: <id>`: `crek-work` for the work
 window, the scan's own name (`crek-scan-YYYYMMDD-HHMM`) for the scan's window. Its first tab is
 chrome-shared's anchor page (owner crek, its purpose, the session that opened it). Every agent gets
@@ -464,7 +466,7 @@ scan. This is a rule for you and the agents to follow; nothing in the plugin enf
    window open, in a new window behind the user's, and the script prints `chrome-shared anchor:
    crek-scan-…`. Running it again with the same name finds the same window. Exit 1: no
    chrome-shared browser answers — start the browser with any chrome-shared tool call (e.g.
-   `list_pages`) and run it again; chrome-shared missing or older than 1.9.0 — the script says
+   `list_pages`) and run it again; chrome-shared missing or older than 1.10.0 — the script says
    what to install or update and how: stop the scan and tell the user exactly that (end of point
    5).
 2. **Every board page in that window, in the background.** `chrome-shared-window tab --anchor
@@ -642,7 +644,7 @@ scan. This is a rule for you and the agents to follow; nothing in the plugin enf
    the batch the user looks at opens in a window of its own, the presentation window (*The batch
    window* in `../apply/references/reporting.md`), never in the scan's window or the work window.
 
-   **No fallback.** CREK 1.14 needs chrome-shared >= 1.9.0 (`crek-config-check.mjs` reports it as
+   **No fallback.** CREK needs chrome-shared >= 1.10.0 (`crek-config-check.mjs` reports it as
    an error at the start, `crek-window.mjs` refuses with the same message). When the script says
    chrome-shared is missing or too old, or it still cannot reach the browser after a chrome-shared
    tool call, stop the scan before any board, tell the user what the message says (e.g. `claude

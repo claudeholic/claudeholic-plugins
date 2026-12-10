@@ -72,7 +72,7 @@ config check may warn about their permissions every time.
 | Linux — for `chrome-shared` | `chrome-shared` uses Linux-specific tools and does not support macOS or Windows; CREK's own scripts are not Linux-specific. It works under WSL (confirmed by a user in December 2026) | in practice always: scanning, forms and closed checks run in that browser |
 | [Claude Code](https://code.claude.com) with your own account | runs the skills | always |
 | Node.js **>= 22.13** | the scripts (built-in `fetch`, `WebSocket`, `node:sqlite`) | always (>= 22 is enough without SQLite) |
-| `chrome-shared` plugin **>= 1.9.0** | the browser CREK reads boards and fills forms in (CDP port 9226, `[N]` tab numbers); since CREK 1.14 it also opens CREK's work and scan windows (`chrome-shared-window open --owner crek`) | always — a hard requirement: installed as a dependency (`plugin.json` asks for `>=1.9.0`); with an older one CREK stays disabled, and `crek-config-check` says what to run: `claude plugin update chrome-shared@claudeholic-plugins`, then `/reload-plugins` |
+| `chrome-shared` plugin **>= 1.10.0** | the browser CREK reads boards and fills forms in (CDP port 9226, `[N]` tab numbers); since CREK 1.14 it also opens CREK's work and scan windows, since 1.15 the batch window (`chrome-shared-window open --owner crek`) | always — a hard requirement: installed as a dependency (`plugin.json` asks for `>=1.10.0`); with an older one CREK stays disabled, and `crek-config-check` says what to run: `claude plugin update chrome-shared@claudeholic-plugins`, then `/reload-plugins` |
 | Python 3 | builds CV variants (`assets/cv-template/build_cv.py`) | to tailor CVs |
 | `pdftotext` (poppler-utils) | reads the master CV and the text of a built CV | recommended — otherwise the CV is read in the browser |
 | LibreOffice (`soffice`) | exports the master CV to PDF from the `.doc` / `.docx` you edit (`cv.master_source`) | optional |
@@ -223,7 +223,8 @@ In chrome-shared CREK keeps its work out of your way, in three kinds of windows:
 
 The work and scan windows open **behind the window you are working in** and never take the
 focus; tabs open in them in the background. CREK orders them from chrome-shared (since CREK 1.14;
-chrome-shared >= 1.9.0), which opens every window with an anchor: their first tab is chrome-shared's
+the presentation window too since 1.15, opened in front; chrome-shared >= 1.10.0), which opens every
+window with an anchor and gives it the desktop and icon of its config: their first tab is chrome-shared's
 anchor page, showing the owner (crek), the window's purpose (work, scan) and the session that
 opened it. It holds the window open — leave it. The windows have fixed anchor ids, `crek-work`
 and the scan's name (`crek-scan-YYYYMMDD-HHMM`), which CREK's agents get as the line

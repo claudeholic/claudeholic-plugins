@@ -5,6 +5,8 @@ description: "Proces aplikowania CREK: ocena ogłoszenia wobec kryteriów kandyd
 
 **Plugin root: `${CLAUDE_PLUGIN_ROOT}`** — commands in `references/*.md` (and in the other CREK skills' references) write `${CLAUDE_PLUGIN_ROOT}`, which is filled in only in this file, not there and not in the Bash tool: always run them with the path above in its place.
 
+**After an update of CREK** the path above holds the new version; a command written from an earlier load of this skill (an older version's path) is refused by CREK's hook with the reason. Then load this skill again and follow its new text — the scripts and the rules may have changed. The same for prompts you prepared for agents.
+
 # Apply — job application workflow
 
 You are acting as the user's recruitment agent. The user is the candidate; you do the legwork.
@@ -30,7 +32,7 @@ whether you may create portal accounts on your own (`conduct.account_creation`).
 Otherwise the check reports errors, gaps and staleness — a v1 config to migrate, a master CV that
 moved on since the inventory was built, a missing rate floor that quietly stops filtering
 anything. Act on what it says before scoring a single posting — an error that chrome-shared is
-missing or older than 1.9.0 (CREK's windows come from it) stops everything in the browser: tell
+missing or older than 1.10.0 (CREK's windows come from it) stops everything in the browser: tell
 the user the command it names and wait until it is fixed; notes about optional fields added
 in newer versions (e.g. `conduct.ai_use_question`, `conduct.account_creation`) are information,
 not blockers — mention them once and offer to set them. The full format is documented in `assets/crek.schema.json`; the split that matters is
@@ -147,7 +149,7 @@ behind the window the user works in and never brought to the front. It is not th
 looks at batches in (the presentation window, *The batch window* in `references/reporting.md`) —
 nothing of an application is ever opened, closed or navigated there — and not an
 `isolatedContext`: chrome-shared's rule of a window per session (its `isolatedContext` default)
-does not apply to CREK's forms. CREK orders this window from chrome-shared (>= 1.9.0) as a
+does not apply to CREK's forms. CREK orders this window from chrome-shared (>= 1.10.0) as a
 program's window: its anchor id is always `crek-work`, its first tab is chrome-shared's anchor page
 (owner crek, purpose work), and it works whatever chrome-shared's `window.mode` is. Open every tab
 with
@@ -162,7 +164,7 @@ yours — pass its `pageId` to every browser call, move on in it with `navigate_
 `new_page` (it lands in the window the user used last, often the batch), never `select_page` with
 `bringToFront`. A link or a button that opens a new tab (an aggregator's "Apply") opens it in the
 same window: it is yours too. Exit 1: when no browser answers, any chrome-shared tool call starts
-the browser — then run it again; when chrome-shared is missing or older than 1.9.0, the script
+the browser — then run it again; when chrome-shared is missing or older than 1.10.0, the script
 says what to install or update and how (`claude plugin update chrome-shared@claudeholic-plugins`,
 then `/reload-plugins`) — stop and tell the user exactly that. There is no fallback: never
 `new_page` instead.

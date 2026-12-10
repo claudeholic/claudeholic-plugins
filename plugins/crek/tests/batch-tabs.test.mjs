@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isSignedInBoard, pauseAfter, tabNumber, parseRows, batchProblems, openBatch, closeTabs,
+  batchName, batchArgs, isAnchorPage, openOrderedBatch, closeEmptyBatchWindows,
 } from '../assets/crek-batch-tabs.mjs';
 
 function fakeBrowser({ userWindow = 1, steal = new Set(), stealAlways = false, extension = false } = {}) {
@@ -191,4 +192,62 @@ test('when the extension gives no tab, the row falls back to the background tab 
   assert.deepEqual(r.tabs.map((t) => t.id), [1, 2, 3]);
   assert.ok(d.tabs.filter((t) => t.tab > 900).every((t) => t.window_id === r.window_id));
   assert.ok(d.log.some((l) => /^activate/.test(l)), 'the old retry still works');
+});
+
+// ---------------------------------------------------------------- 1.15: the batch window from chrome-shared
+
+const ANCHOR_URL = 'file:///home/u/.claude/plugins/cache/m/chrome-shared/1.10.0/assets/chrome-shared-anchor.html?anchor=crek-batch-x&owner=crek&role=batch';
+
+test('the batch window is ordered from chrome-shared: CREK\'s, in front, one per batch', () => {
+  assert.equal(batchName(new Date(2026, 11, 10, 6, 5, 9), () => 0), '20261210-060509-0000');
+  assert.match(batchName(), /^\d{8}-\d{6}-[0-9a-z]{4}$/);
+  assert.deepEqual(batchArgs('20261210-060509-abcd'), ['open', '--owner', 'crek', '--role', 'batch', '--name', '20261210-060509-abcd', '--scope', 'browser', '--shared', '--front', '--json']);
+  assert.equal(isAnchorPage({ url: ANCHOR_URL }), true);
+  assert.equal(isAnchorPage({ url: 'https://evil.example/chrome-shared-anchor.html' }), false);
+  assert.equal(isAnchorPage({ url: 'https://justjoin.it/' }), false);
+});
+
+test('a new batch: the rows after chrome-shared\'s anchor, in order, the first posting in front', async () => {
+  const d = fakeBrowser({ extension: true });
+  const anchor = { target_id: 'anchor', tab: 899, window_id: 7, title: '[899] chrome-shared window crek-batch-x — crek', url: ANCHOR_URL };
+  const r = await openOrderedBatch(d, ROWS, {
+    order: async () => { d.tabs.push(anchor); return { anchor: 'crek-batch-x', anchor_target_id: 'anchor', window_id: 7, anchor_tab: 899 }; },
+    closeWindow: async () => assert.fail('nothing to undo'),
+    pause: () => 0,
+  });
+  assert.equal(r.window_id, 7);
+  assert.equal(r.anchor, 'crek-batch-x');
+  assert.deepEqual(r.tabs.map((t) => t.window_id ?? d.tabs.find((x) => x.target_id === t.target_id).window_id), [7, 7, 7]);
+  assert.equal(d.log.at(-1), `activate ${r.tabs[0].target_id}`, 'the first posting is brought to the front');
+  // check: the anchor belongs to the window, nothing else does.
+  assert.deepEqual(batchProblems(r.tabs.map((t) => t.tab), (await d.pages()).map((p) => ({ ...p, anchor: isAnchorPage(p) }))).problems, []);
+  d.tabs.push({ target_id: 'stray', tab: 999, window_id: 7, title: '[999] stray', url: 'https://x.example/' });
+  assert.match(batchProblems(r.tabs.map((t) => t.tab), await d.pages()).problems.join(), /another tab in the batch window: \[999\]/);
+});
+
+test('a new batch that cannot be kept in its window: the whole window goes again', async () => {
+  const d = fakeBrowser({ stealAlways: true });
+  const closed = [];
+  await assert.rejects(openOrderedBatch(d, ROWS, {
+    order: async () => { d.tabs.push({ target_id: 'anchor', tab: 899, window_id: 7, title: 'a', url: ANCHOR_URL }); return { anchor: 'crek-batch-x', anchor_target_id: 'anchor', window_id: 7 }; },
+    closeWindow: async (id) => { closed.push(id); },
+    pause: () => 0,
+  }), /kept opening outside/);
+  assert.deepEqual(closed, ['crek-batch-x']);
+});
+
+test('empty batch windows of this session are closed; the new one, busy ones and other windows never', async () => {
+  const asked = [];
+  const out = await closeEmptyBatchWindows({
+    list: async () => [
+      { id: 'crek-batch-old', role: 'batch', tabs: 0 },
+      { id: 'crek-batch-busy', role: 'batch', tabs: 3 },
+      { id: 'crek-batch-new', role: 'batch', tabs: 0 },
+      { id: 'crek-work', role: 'work', tabs: 0 },
+    ],
+    close: async (id) => { asked.push(id); return true; },
+    keep: 'crek-batch-new',
+  });
+  assert.deepEqual(out, ['crek-batch-old']);
+  assert.deepEqual(asked, ['crek-batch-old']);
 });

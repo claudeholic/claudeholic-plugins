@@ -173,9 +173,15 @@ into the scan's own window (*One browser window per scan* in the job-scan skill)
   JSON
   ```
 
-  `--rows` lists the batch **in table order** (`id`, `url` = `source_url`). The first row opens a
-  new window, every later row a background tab at its end — put straight into that window through
-  chrome-shared's tab-numbering extension, whatever window the user clicks into meanwhile. Without
+  `--rows` lists the batch **in table order** (`id`, `url` = `source_url`). The window comes from
+  chrome-shared (CREK orders it: owner crek, purpose batch — since CREK 1.15): a new window in
+  front, whose **first tab is chrome-shared's anchor page** (anchor `crek-batch-<time>-<random>`,
+  printed as `window: …, anchor …`), on the virtual desktop and with the icon the user's
+  chrome-shared config sets for every window. The rows follow the anchor, each a background tab at
+  the end — put straight into that window through chrome-shared's tab-numbering extension,
+  whatever window the user clicks into meanwhile — and the first posting is brought to the front.
+  The anchor is not a row: it has no place in the table, and `check` counts it as the window's own
+  tab. Without
   the extension the script checks after every tab the window it landed in, and one that lands
   elsewhere (the user clicked into another window) is closed and opened again, once — then the run
   is undone and exits 3: open the batch again. Tabs
@@ -187,9 +193,10 @@ into the scan's own window (*One browser window per scan* in the job-scan skill)
   reads the page's content or clicks anything. `--replace` closes the listed tabs once the new batch is open — the
   previous batch and every leftover of this session; never a tab the user opened. It prints `pos |
   [N] | #id | url` per row (`--json` too) and checks the result itself; the Tab column comes from
-  its `[N]`. No CDP port (chrome-shared not running) → open the rows with `new_page` without
-  `isolatedContext`, `background: true`, one after another in table order (the same 2–4 s pause
-  after a signed-in board), and verify with `list_pages` that the `[N]` grow along the table.
+  its `[N]`. Exit 1: when chrome-shared's browser does not answer, any chrome-shared tool call
+  (`list_pages`) starts it — run the command again; when chrome-shared is missing or older than
+  1.10.0, the script says what to install or update and how — tell the user exactly that and wait.
+  Never open a batch with `new_page`: that window would have no anchor, no desktop and no icon.
 - **Changing a batch that is already open.** A row that drops out (a closed posting, a repeat of
   an applied one) is closed with `crek-batch-tabs.mjs close --tabs <N>`, and the posting that fills
   its place — the next one in sort order, so it sorts after every row — is added at the end with
@@ -199,13 +206,14 @@ into the scan's own window (*One browser window per scan* in the job-scan skill)
   of order.
 - **Check before printing.** `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-batch-tabs.mjs" check --tabs
   <the Tab numbers, in table order>` says whether they are one window, in table order, with no
-  other tab in that window (exit 4 and one `!` line per problem otherwise). A tab of someone else's
+  other tab in that window than its anchor (exit 4 and one `!` line per problem otherwise). A tab of someone else's
   in the batch window (another session's `new_page` landed there — CREK's own agents never put one
   there) is not closed: open the batch again. Print the table only after a clean check.
 - **When the window closes.** The batch stays open while the user works through it. When the
   review is over — the user has ruled on the last batch, set the rest aside ("skip the rest"), or
-  asks to close — close every tab of the batch (`crek-batch-tabs.mjs close --tabs …`): the window
-  goes with its last tab. Then close the work window when nothing is left in it — `node
+  asks to close — close every tab of the batch (`crek-batch-tabs.mjs close --tabs …`): the script
+  then closes the batch window too, once nothing but its anchor is left in it (it does the same
+  for an emptied batch window of this session after `open --replace`). Then close the work window when nothing is left in it — `node
   "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" close-work` closes it only when its anchor is its
   last tab and otherwise names what is still there (a form left for the user stays, and the window
   with it). Leave nothing of this session behind: no old batch, no scan's window, no empty

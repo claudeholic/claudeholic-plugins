@@ -15,9 +15,14 @@
  * the user's to look at, never the work window of CREK's agents (crek-window.mjs) and never a
  * scan's window:
  *
- *   - the first row opens a new window (Target.createTarget with newWindow: true); every later row
- *     opens as a background tab of that window, so the tab strip runs in the table's order and the
- *     [N] numbers grow in the same order;
+ *   - the window (since CREK 1.15) is ordered from chrome-shared: `chrome-shared-window open --owner
+ *     crek --role batch --name <time-random> --scope browser --shared --front` — a new window in
+ *     front, its first tab chrome-shared's anchor page (owner crek, purpose batch), with the
+ *     desktop and the icon the user's chrome-shared config sets for every window. Every row then
+ *     opens as a background tab after the anchor, so the tab strip runs in the table's order and the
+ *     [N] numbers grow in the same order; the first posting is brought to the front at the end.
+ *     A batch window left with nothing but its anchor (its tabs replaced, ruled on or closed) is
+ *     closed by the next open or close of this session (chrome-shared-window close --if-empty);
  *   - a later row goes into that window through the chrome-shared extension that numbers the tabs
  *     (chrome.tabs.create with the window's id, as crek-window.mjs does) — exact, whatever window
  *     the user clicked into meanwhile, and without taking the focus;
@@ -39,7 +44,8 @@
  *   - --replace closes the listed tabs once the new ones are all open (the previous batch, leftovers).
  *
  * `check` takes the batch's [N] numbers in table order and says whether they are one window, in
- * order, with no other tab in that window. `close` closes tabs by [N]; it never closes the
+ * order, with no other tab in that window than its anchor. chrome-shared >= 1.10.0 is required
+ * (`open` stops with what to update otherwise); only chrome-shared's ports are used, never 9222. `close` closes tabs by [N]; it never closes the
  * browser's last tab. Neither touches any tab not named.
  *
  * Output: one line per tab (or --json). Exit: 0 — done / check passed; 1 — no browser; 2 — usage;
@@ -49,8 +55,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PORTS, findPort, browserVersion, connect, navigableUrl, sleep } from './crek-cdp.mjs';
-import { cdpDriver as windowDriver, extOpenIn } from './crek-window.mjs';
+import { browserVersion, connect, navigableUrl, sleep } from './crek-cdp.mjs';
+import { cdpDriver as windowDriver, extOpenIn, runCs, WindowError, findChromeSharedPort, CHROME_SHARED_PORTS,
+  chromeSharedVersion, chromeSharedProblem } from './crek-window.mjs';
 
 // ---------------------------------------------------------------- pure helpers (tested)
 
@@ -74,6 +81,22 @@ export function pauseAfter(url, { random = Math.random, hosts = SIGNED_IN_HOSTS,
 export function tabNumber(title) {
   const m = /^\[(\d+)\] /.exec(String(title ?? ''));
   return m ? Number(m[1]) : null;
+}
+
+/** The name of a new batch window: unique (time and a random part), letters, digits and -. */
+export function batchName(now = new Date(), random = Math.random) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}-${Math.floor(random() * 36 ** 4).toString(36).padStart(4, '0')}`;
+}
+
+/** chrome-shared-window's arguments for a new batch window: CREK's, in front, one per batch. */
+export function batchArgs(name) {
+  return ['open', '--owner', 'crek', '--role', 'batch', '--name', name, '--scope', 'browser', '--shared', '--front', '--json'];
+}
+
+/** Is this page (from pages()) a chrome-shared anchor tab? The batch window's first tab is one. */
+export function isAnchorPage(p) {
+  try { const u = new URL(p?.url ?? ''); return u.protocol === 'file:' && u.pathname.endsWith('/chrome-shared-anchor.html'); } catch { return false; }
 }
 
 /** The --rows input → [{id, url}] in the same order; throws on an empty list or a non-http(s) URL. */
@@ -111,7 +134,8 @@ export function batchProblems(batch, tabs) {
   const windowId = windows.length === 1 ? windows[0] : null;
   if (windowId != null) {
     for (const x of tabs) {
-      if (x.window_id === windowId && !batch.includes(x.tab)) {
+      // The window's anchor (chrome-shared's first tab, since CREK 1.15) belongs there.
+      if (x.window_id === windowId && !batch.includes(x.tab) && !(x.anchor ?? isAnchorPage(x))) {
         problems.push(`another tab in the batch window: ${x.tab != null ? `[${x.tab}]` : '(no number)'} ${String(x.title ?? '').slice(0, 60)} ${x.url ?? ''}`.trim());
       }
     }
@@ -180,6 +204,62 @@ export async function openBatch(d, rows, { appendTo = null, pause = (url) => pau
   return { window_id: windowId, tabs: opened, warnings };
 }
 
+/**
+ * A new batch (CREK 1.15): the window is ordered from chrome-shared (`order()` → its answer to
+ * `open --owner crek --role batch … --front --json`: {anchor, anchor_target_id, window_id}) — it
+ * comes with chrome-shared's anchor tab first, in front, and gets the desktop and the icon of the
+ * config like every window. The rows go in after the anchor, in table order (openBatch with
+ * appendTo), and the first posting is brought to the front. When the rows cannot be kept in the
+ * window, the whole window goes again (`closeWindow(anchorId)`) and the error is thrown.
+ */
+export async function openOrderedBatch(d, rows, { order, closeWindow, pause } = {}) {
+  const w = await order();
+  let r;
+  try {
+    r = await openBatch(d, rows, { appendTo: { targetId: w.anchor_target_id, windowId: w.window_id }, pause });
+  } catch (err) {
+    await closeWindow(w.anchor).catch(() => {});
+    throw err;
+  }
+  if (r.tabs.length) await d.activate(r.tabs[0].target_id);
+  return { ...r, window_id: w.window_id, anchor: w.anchor, anchor_tab: w.anchor_tab ?? null };
+}
+
+/**
+ * The batch windows of this session that hold nothing but their anchor (their tabs were closed:
+ * replaced, ruled on, closed by the user) are closed too — `list()` → chrome-shared-window list
+ * --owner crek (this session's windows), `close(id)` → close --if-empty. Never `keep` (the batch
+ * just opened). Returns the ids closed.
+ */
+export async function closeEmptyBatchWindows({ list, close, keep = null }) {
+  const out = [];
+  for (const w of await list()) {
+    if (w.role !== 'batch' || w.id === keep || w.tabs > 0) continue;
+    if (await close(w.id)) out.push(w.id);
+  }
+  return out;
+}
+
+async function csBatchCalls(port) {
+  const p = [9226, 9227].includes(port) ? null : port;
+  return {
+    order: async () => {
+      const r = await runCs(batchArgs(batchName()), { port: p });
+      if (r.code !== 0 || !r.json?.anchor_target_id) throw new WindowError(`the batch window: ${r.stderr || `chrome-shared-window exited ${r.code}`}`);
+      return r.json;
+    },
+    closeWindow: async (id) => runCs(['close', '--anchor', id, '--json'], { port: p }),
+    list: async () => {
+      const r = await runCs(['list', '--owner', 'crek', '--json'], { port: p });
+      return r.code === 0 && Array.isArray(r.json) ? r.json : [];
+    },
+    closeIfEmpty: async (id) => {
+      const r = await runCs(['close', '--anchor', id, '--if-empty', '--json'], { port: p });
+      return r.code === 0 && !!r.json?.anchor_closed;
+    },
+  };
+}
+
 // ---------------------------------------------------------------- the real browser
 
 /** A driver over the browser endpoint of a CDP port. */
@@ -230,7 +310,9 @@ export async function cdpDriver(port) {
       const out = [];
       for (const x of targetInfos.filter((t) => t.type === 'page')) {
         const w = await b.send('Browser.getWindowForTarget', { targetId: x.targetId }).catch(() => null);
-        out.push({ target_id: x.targetId, tab: tabNumber(x.title), window_id: w?.windowId ?? null, title: x.title, url: x.url });
+        const p = { target_id: x.targetId, tab: tabNumber(x.title), window_id: w?.windowId ?? null, title: x.title, url: x.url };
+        p.anchor = isAnchorPage(p);
+        out.push(p);
       }
       return out;
     },
@@ -271,7 +353,7 @@ function usage(msg) {
   --tabs N,N,...        tab numbers ([N] title prefix); for check: in table order
   --paced-hosts h,h     more boards the user is signed in to (2–4 s pause after each), besides
                         ${SIGNED_IN_HOSTS.join(', ')} and indeed.* on any domain
-  --port <n>            Chrome debugging port (default: env CS_CHROME_PORT, 9226, 9227, 9222)
+  --port <n>            chrome-shared's debugging port (default: env CS_CHROME_PORT, 9226, 9227)
   --json                machine-readable output`);
   process.exit(2);
 }
@@ -309,21 +391,32 @@ async function main(argv) {
     catch (err) { usage(`cannot read the rows: ${err.message}`); }
   }
 
-  const port = (await findPort(opt.port))?.port;
+  // chrome-shared's browser only (since 1.15 the batch window is chrome-shared's; never 9222).
+  if (cmd === 'open') {
+    const problem = chromeSharedProblem(chromeSharedVersion());
+    if (problem) { console.error(`error: ${problem}`); return 1; }
+  }
+  const port = await findChromeSharedPort(opt.port);
   if (!port) {
-    console.error(`error: no Chrome debugging port responded (tried ${(opt.port ? [opt.port] : PORTS).join(', ')}). `
-      + 'Is the chrome-shared plugin running?');
+    console.error(`error: chrome-shared's browser did not answer (tried ${(opt.port ? [opt.port] : CHROME_SHARED_PORTS).join(', ')}). `
+      + 'Any chrome-shared tool call (list_pages) starts it; then run this again.');
     return 1;
   }
   const d = await cdpDriver(port);
+  const cs = await csBatchCalls(port);
+  const tidy = async (keep = null) => {
+    try { return await closeEmptyBatchWindows({ list: cs.list, close: cs.closeIfEmpty, keep }); } catch { return []; }
+  };
   try {
     if (cmd === 'close') {
       const r = await closeTabs(d, opt.tabs);
+      r.windows_closed = await tidy();
       if (opt.json) console.log(JSON.stringify(r, null, 1));
       else {
         console.log(`closed: ${r.closed.map((n) => `[${n}]`).join(' ') || '-'}`);
         if (r.missing.length) console.log(`not open: ${r.missing.map((n) => `[${n}]`).join(' ')}`);
         if (r.kept.length) console.log(`kept (the browser's last tab): ${r.kept.map((n) => `[${n}]`).join(' ')}`);
+        if (r.windows_closed.length) console.log(`closed the empty batch window(s): ${r.windows_closed.join(' ')}`);
       }
       return 0;
     }
@@ -341,23 +434,30 @@ async function main(argv) {
       appendTo = { targetId: p.target_id, windowId: p.window_id };
     }
     let r;
+    const pause = (url) => pauseAfter(url, { hosts: opt.hosts });
     try {
-      r = await openBatch(d, rows, { appendTo, pause: (url) => pauseAfter(url, { hosts: opt.hosts }) });
+      // A new batch: its window from chrome-shared (anchor, desktop, icon); --append-to: the old one.
+      r = appendTo ? await openBatch(d, rows, { appendTo, pause })
+        : await openOrderedBatch(d, rows, { order: cs.order, closeWindow: cs.closeWindow, pause });
     } catch (err) {
+      if (err instanceof WindowError) { console.error(`error: ${err.message}`); return 1; }
       console.error(`error: ${err.message}; closed the ${err.closed ?? 0} tab(s) this run had opened — open the batch again`);
       return 3;
     }
     const replaced = opt.replace?.length
       ? await closeTabs(d, opt.replace.filter((n) => !r.tabs.some((t) => t.tab === n)))
       : null;
+    const windowsClosed = appendTo ? [] : await tidy(r.anchor);
     const ordered = r.tabs.map((t) => t.tab).filter((n) => n != null);
     const check = appendTo ? { problems: [] } : batchProblems(ordered, await d.pages());
-    const out = { ...r, replaced, problems: check.problems };
+    const out = { ...r, replaced, windows_closed: windowsClosed, problems: check.problems };
     if (opt.json) console.log(JSON.stringify(out, null, 1));
     else {
       for (const t of r.tabs) console.log(`${t.pos} | ${t.tab != null ? `[${t.tab}]` : '-'} | ${t.id != null ? `#${t.id}` : '-'} | ${t.url}`);
       for (const w of r.warnings) console.log(`warning: ${w}`);
+      if (r.anchor) console.log(`window: ${r.window_id}, anchor ${r.anchor}${r.anchor_tab ? ` [${r.anchor_tab}]` : ''} (chrome-shared, the first tab)`);
       if (replaced) console.log(`closed: ${replaced.closed.map((n) => `[${n}]`).join(' ') || '-'}${replaced.missing.length ? `; not open: ${replaced.missing.map((n) => `[${n}]`).join(' ')}` : ''}`);
+      if (windowsClosed.length) console.log(`closed the empty batch window(s): ${windowsClosed.join(' ')}`);
       for (const p of check.problems) console.log(`! ${p}`);
     }
     return check.problems.length ? 4 : 0;

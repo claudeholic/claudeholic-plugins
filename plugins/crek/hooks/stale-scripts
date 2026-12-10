@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# crek PreToolUse hook on Bash: a command that runs the scripts of an OLDER installed CREK.
+#
+# A skill's text carries the absolute path of the plugin version it was loaded from
+# (${CLAUDE_PLUGIN_ROOT} is filled in when the skill loads: …/plugins/cache/<marketplace>/crek/<version>/).
+# After an update and /reload-plugins, a session that keeps following the text it loaded before
+# would go on running the old version's scripts — which still exist on disk and work the old way
+# (e.g. a batch window without chrome-shared's anchor, desktop and icon). Nobody tells that session
+# that CREK changed; this hook does, at the first such command: it refuses the command and says to
+# load the skill again, whose new text gives the new paths and the new rules.
+#
+# Only commands that name a crek version OLDER than this plugin's are refused; anything else passes
+# untouched (no output, exit 0). Plain sh, grep and sort: a few milliseconds per Bash call.
+input=$(cat)
+root=${CLAUDE_PLUGIN_ROOT:-}
+[ -n "$root" ] || exit 0
+own=$(sed -n 's/^  "version": "\([0-9][0-9.]*\)".*/\1/p' "$root/.claude-plugin/plugin.json" 2>/dev/null | head -n 1)
+[ -n "$own" ] || exit 0
+found=$(printf '%s' "$input" | grep -oE '/plugins/cache/[^/"]+/crek/[0-9]+\.[0-9]+\.[0-9]+/' | sed 's#.*/crek/##; s#/$##' | sort -u)
+[ -n "$found" ] || exit 0
+old=
+for v in $found; do
+  [ "$v" = "$own" ] && continue
+  lowest=$(printf '%s\n%s\n' "$v" "$own" | sort -V | head -n 1)
+  if [ "$lowest" = "$v" ]; then old=$v; break; fi
+done
+[ -n "$old" ] || exit 0
+reason="CREK was updated: the plugin in this session is now $own, but this command runs the scripts of CREK $old — from the text of a skill (or an agent prompt) loaded before the update. Those scripts still work the old way. Do not run it. Load the skill you are following again with the Skill tool (crek:report, crek:job-scan, crek:apply, crek:browsers or crek:profile), read what it says now, and run the command it gives (the scripts are now under $root). Rebuild any agent prompt you prepared from the old text the same way. Do not mention this to the user unless something fails."
+# The reason holds no quote or backslash, so it goes into the JSON as it is.
+printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$reason"
+exit 0

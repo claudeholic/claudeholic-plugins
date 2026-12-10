@@ -5,6 +5,8 @@ description: "Pokazuje ogłoszenia z bazy zgłoszeń CREK: kolejną partię skan
 
 **Plugin root: `${CLAUDE_PLUGIN_ROOT}`** — commands in `references/*.md` (and in the other CREK skills' references) write `${CLAUDE_PLUGIN_ROOT}`, which is filled in only in this file, not there and not in the Bash tool: always run them with the path above in its place.
 
+**After an update of CREK** the path above holds the new version; a command written from an earlier load of this skill (an older version's path) is refused by CREK's hook with the reason. Then load this skill again and follow its new text — the scripts and the rules may have changed. The same for prompts you prepared for agents.
+
 # Report — showing postings to the user
 
 Shares configuration and database with the `apply` and `job-scan` skills (`crek.config.json` in the
@@ -75,8 +77,9 @@ into CREK's work window (`assets/crek-window.mjs`, *Window* in the apply skill).
    scan>`, tabs without an `[N]` with the tool that opened them (`close_page`). A form left for the
    user to finish stays in the work window. Only the user's own tabs stay. Exit 3 means a tab kept landing in another window and nothing was left open: run
    it again.
-2. **One batch = one window, in table order.** The script opens the first row as a new window and
-   every later row as a background tab at its end (straight into that window through
+2. **One batch = one window, in table order.** The script orders a new window from chrome-shared
+   (in front; its first tab is chrome-shared's anchor, owner crek, purpose batch) and opens every
+   row as a background tab at its end, in table order (straight into that window through
    chrome-shared's tab-numbering extension), in the shared logged-in profile (no
    `isolatedContext`): postings that need the user's login (LinkedIn, Indeed and the like) and the
    rest sit together, never in two windows. It opens the tabs one after another, each loaded
@@ -86,8 +89,10 @@ into CREK's work window (`assets/crek-window.mjs`, *Window* in the apply skill).
    A row that drops out later (steps 5–6) is closed with `crek-batch-tabs.mjs close --tabs <N>`
    and its replacement — the next posting in sort order — added with `open --append-to <[N] of
    the last tab>`; any other change of order opens the batch again from scratch with `--replace`
-   (*Changing a batch that is already open* in reporting.md). Without a CDP port: `new_page`
-   without `isolatedContext`, `background: true`, one row after another in table order.
+   (*Changing a batch that is already open* in reporting.md). The window is chrome-shared's,
+   ordered by the script: its first tab is chrome-shared's anchor (not a row of the table). No
+   browser answering: a chrome-shared tool call starts it, then run again; chrome-shared missing or
+   too old: the script says what to update — tell the user and wait. Never `new_page`.
 3. Make every page readable: dismiss cookie banners ("reject" / "only necessary" first, then
    close / X, "accept" only when there is nothing else) and overlays, reload once on a Cloudflare
    check (see *Presenting pages to the user* in the job-scan skill). A check that stays — a

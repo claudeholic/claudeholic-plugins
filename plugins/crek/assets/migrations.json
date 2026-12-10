@@ -449,6 +449,24 @@
           }
         }
       ]
+    },
+    {
+      "version": "1.15.0",
+      "steps": [
+        {
+          "id": "batch-window-from-chrome-shared",
+          "kind": "info",
+          "required": false,
+          "title": {
+            "en": "The batch window comes from chrome-shared too (>= 1.10.0)",
+            "pl": "Okno partii też otwiera chrome-shared (>= 1.10.0)"
+          },
+          "do": {
+            "en": "Nothing to set in crek.config.json. A batch of postings opens in a window CREK orders from chrome-shared: in front, its first tab chrome-shared's anchor (owner crek, purpose batch), on the desktop and with the icon chrome-shared's config sets for every window. chrome-shared must be 1.10.0 or newer — update it together with CREK. A command that still runs an older CREK's scripts (a skill text loaded before the update) is refused by CREK's hook, with the instruction to load the skill again.",
+            "pl": "Nic do ustawienia w crek.config.json. Partia ofert otwiera się w oknie, które CREK zamawia w chrome-shared: na wierzchu, z pierwszą kartą kotwicy chrome-shared (właściciel crek, przeznaczenie batch), na pulpicie i z ikoną, które config chrome-shared ustawia każdemu oknu. chrome-shared musi mieć wersję 1.10.0 lub nowszą — zaktualizuj go razem z CREK. Polecenie, które nadal uruchamia skrypty starszego CREK (tekst skilla wczytany przed aktualizacją), hook CREK odrzuca z poleceniem ponownego wczytania skilla."
+          }
+        }
+      ]
     }
   ]
 }

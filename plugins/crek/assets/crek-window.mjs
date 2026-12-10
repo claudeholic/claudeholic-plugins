@@ -34,7 +34,7 @@
  * crek-anchor.html?scan=…) are recognized by chrome-shared as these windows until they are closed.
  *
  * chrome-shared-window is found on PATH (Claude Code puts the bin/ of every enabled plugin there);
- * env CS_WINDOW_BIN overrides it. Its version (the plugin.json next to that bin/) must be >= 1.9.0:
+ * env CS_WINDOW_BIN overrides it. Its version (the plugin.json next to that bin/) must be >= 1.10.0:
  * otherwise every command stops with what to update and how — there is no fallback (the same check
  * runs in crek-config-check.mjs, which every skill starts with). The port: chrome-shared's own (env CS_CHROME_PORT, default 9226,
  * and its lazy proxy CS_PROXY_PORT, default 9227); --port <n> uses that one port only. Never 9222 —
@@ -60,7 +60,7 @@ export const CHROME_SHARED_PORTS = process.env.CS_CHROME_PORT
   ? [process.env.CS_CHROME_PORT, process.env.CS_PROXY_PORT].filter(Boolean).map(Number)
   : [9226, 9227];
 export const CS_WINDOW = 'chrome-shared-window';
-export const CS_MIN_VERSION = '1.9.0';
+export const CS_MIN_VERSION = '1.10.0';
 // How the user gets it (the plugin's marketplace; crek's plugin.json declares the same dependency).
 export const CS_PLUGIN = 'chrome-shared@claudeholic-plugins';
 export const WORK_ANCHOR_ID = 'crek-work';

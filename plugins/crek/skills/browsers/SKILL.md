@@ -5,6 +5,8 @@ description: "Przeglądarki i poczta CREK: pokazuje listę przeglądarek w kolej
 
 **Plugin root: `${CLAUDE_PLUGIN_ROOT}`** — commands in `references/*.md` (and in the other CREK skills' references) write `${CLAUDE_PLUGIN_ROOT}`, which is filled in only in this file, not there and not in the Bash tool: always run them with the path above in its place.
 
+**After an update of CREK** the path above holds the new version; a command written from an earlier load of this skill (an older version's path) is refused by CREK's hook with the reason. Then load this skill again and follow its new text — the scripts and the rules may have changed. The same for prompts you prepared for agents.
+
 # Browsers and mail — what CREK may use when a site pushes back
 
 Two settings in `crek.config.json` decide what CREK does when a site sends a code by e-mail or

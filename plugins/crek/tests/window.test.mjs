@@ -60,7 +60,7 @@ function fakePlugin(dir, version, body = FAKE) {
   return bin;
 }
 
-function sandbox(mode = 'ok', version = '1.9.0') {
+function sandbox(mode = 'ok', version = '1.10.0') {
   const dir = mkdtempSync(join(tmpdir(), 'crek-win-'));
   const bin = fakePlugin(dir, version);
   const log = join(dir, 'log');
@@ -187,7 +187,8 @@ test('CLI status lists CREK\'s windows through chrome-shared, an older CREK\'s o
 });
 
 test('versions: the comparison CREK\'s requirement rests on', () => {
-  assert.equal(CS_MIN_VERSION, '1.9.0');
+  assert.equal(CS_MIN_VERSION, '1.10.0');
+  assert.equal(compareVersions('1.9.0', '1.10.0'), -1, 'numbers, not strings');
   assert.equal(compareVersions('1.9.0', '1.9.0'), 0);
   assert.equal(compareVersions('1.8.2', '1.9.0'), -1);
   assert.equal(compareVersions('1.10.0', '1.9.0'), 1, 'numbers, not strings');
@@ -195,7 +196,7 @@ test('versions: the comparison CREK\'s requirement rests on', () => {
   assert.equal(compareVersions('1.9', '1.9.0'), 0);
 });
 
-test('chrome-shared\'s version is read next to the chrome-shared-window found; older than 1.9.0 or missing is a problem with the fix', () => {
+test('chrome-shared\'s version is read next to the chrome-shared-window found; older than 1.10.0 or missing is a problem with the fix', () => {
   const dir = mkdtempSync(join(tmpdir(), 'crek-csv-'));
   try {
     const bin = fakePlugin(dir, '1.8.0');
@@ -205,8 +206,9 @@ test('chrome-shared\'s version is read next to the chrome-shared-window found; o
     // A symlink to it: the plugin.json of the real place counts.
     symlinkSync(bin, join(dir, 'link'));
     assert.equal(chromeSharedVersion({ CS_WINDOW_BIN: join(dir, 'link') }).version, '1.8.0');
-    assert.match(chromeSharedProblem({ bin, version: '1.8.0' }), /chrome-shared 1\.8\.0 is too old — CREK needs chrome-shared >= 1\.9\.0.*claude plugin update chrome-shared@claudeholic-plugins/);
-    assert.equal(chromeSharedProblem({ bin, version: '1.9.0' }), null);
+    assert.match(chromeSharedProblem({ bin, version: '1.8.0' }), /chrome-shared 1\.8\.0 is too old — CREK needs chrome-shared >= 1\.10\.0.*claude plugin update chrome-shared@claudeholic-plugins/);
+    assert.match(chromeSharedProblem({ bin, version: '1.9.0' }), /1\.9\.0 is too old/);
+    assert.equal(chromeSharedProblem({ bin, version: '1.10.0' }), null);
     assert.equal(chromeSharedProblem({ bin, version: '1.10.2' }), null);
     assert.match(chromeSharedProblem({ bin: null, version: null }), /not installed or not enabled.*claude plugin install chrome-shared@claudeholic-plugins/);
     assert.match(chromeSharedProblem({ bin, version: null }), /cannot be read/);
@@ -214,7 +216,7 @@ test('chrome-shared\'s version is read next to the chrome-shared-window found; o
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the plugin manifest declares chrome-shared >= 1.9.0 as a dependency', () => {
+test('the plugin manifest declares chrome-shared >= CS_MIN_VERSION as a dependency', () => {
   const m = JSON.parse(readFileSync(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), 'utf8'));
   assert.deepEqual(m.dependencies, [{ name: 'chrome-shared', marketplace: 'claudeholic-plugins', version: `>=${CS_MIN_VERSION}` }]);
 });
@@ -224,7 +226,7 @@ test('chrome-shared missing, too old or its browser down: exit 1 with the reason
   try {
     const r = sb.run('work');
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /chrome-shared 1\.8\.1 is too old — CREK needs chrome-shared >= 1\.9\.0/);
+    assert.match(r.stderr, /chrome-shared 1\.8\.1 is too old — CREK needs chrome-shared >= 1\.10\.0/);
     assert.match(r.stderr, /claude plugin update chrome-shared@claudeholic-plugins/);
     assert.deepEqual(sb.calls(), [], 'the old chrome-shared-window is never run');
   } finally { sb.done(); }
@@ -232,7 +234,7 @@ test('chrome-shared missing, too old or its browser down: exit 1 with the reason
   try {
     const r = sb.run('work');
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /chrome-shared is too old.*>= 1\.9\.0/);
+    assert.match(r.stderr, /chrome-shared is too old.*>= 1\.10\.0/);
   } finally { sb.done(); }
   sb = sandbox('down');
   try {

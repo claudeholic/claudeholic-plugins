@@ -1,0 +1,17 @@
+{
+  "description": "crek: refuses a Bash command that runs the scripts of an older installed CREK version (a skill text loaded before an update) and tells the session to load the skill again, so that after an update and /reload-plugins every session follows the new instructions by itself. Anything else passes untouched.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/stale-scripts",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
