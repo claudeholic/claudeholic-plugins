@@ -8,6 +8,7 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 - **A window per session** — by default every session opens its pages in an `isolatedContext` window of its own, and logged-in sites as tabs in the shared main window (as before 1.8.0).
 - **Anchored session windows** (1.8.0, **off by default** since 1.8.1) — turned on in the config: each Claude session works in a window of its own, shared by all of its agents and marked by an *anchor* tab that says which session opened it. In the chrome-shared profile with its logins (`shared`) or isolated (no logins at all), set per user or per project. See *Session windows* below.
 - **Window icon** (1.9.0, **experimental, off by default**) — turned on in the config: each session window gets a taskbar icon of its own (with or without anchors), the Chrome logo with a short text (from the session's name, the directory's name or the config). KDE Plasma on X11 only so far; elsewhere it does nothing. See *Window icon (experimental)* below.
+- **Window desktop** (1.9.0, **experimental, off by default**) — turned on in the config: each new session window is moved to one virtual desktop (workspace), chosen by number or name, so that the sessions' browser windows do not land on the desktop you work on. X11 window managers with standard virtual desktops (tested on KDE Plasma on X11); elsewhere it does nothing. See *Window desktop (experimental)* below.
 - **Lazy launch** — Chrome starts on the first browser-tool call, not at session start. Sessions that never touch the browser never start it.
 - **Numbered tabs** — a bundled extension prefixes every tab title (http, https, file) with `[N]`, giving the user and Claude a shared language for pointing at tabs. Numbers are stable across navigation and reload, and never reused after a tab is closed. PDF tabs and other pages that set the title after the extension (Chrome's PDF viewer does) get the number back from the extension's background, at most 5 times per tab in 10 s until the tab loads a new page. When the plugin is updated, the download keeper swaps the extension in the running browser for the new version's copy on the next Claude session start, without restarting Chrome and keeping the tab numbers.
 - **MCP multiplexer** — one shared `chrome-devtools-mcp` engine for all sessions, lightweight stubs per session (~46 MB instead of ~140 MB), routing through a Unix socket and a mux daemon.
@@ -114,7 +115,7 @@ Since 1.8.0 the window mode is set in `chrome-shared.config.json` (format: `asse
 }
 ```
 
-`version` is the format version, `chrome_shared_version` the plugin version the file was written for. Since 1.9.0 the format also has `experimental.window_icon` (see *Window icon (experimental)*). `window.mode`: `off` (default when no file sets it — no anchors), `shared` or `isolated`. The effective setting is built field by field: defaults, then the user file, then the project file, then a command-line flag (`chrome-shared-window open --shared` / `--isolated`). A file with errors is reported and not used (`open` stops with exit 2 unless a flag is given). `chrome-shared-config` shows the effective setting and checks both files; `chrome-shared-config init --user|--project [--mode shared|isolated]` creates one.
+`version` is the format version, `chrome_shared_version` the plugin version the file was written for. Since 1.9.0 the format also has `experimental.window_icon` and `experimental.window_desktop` (see *Window icon (experimental)* and *Window desktop (experimental)*). `window.mode`: `off` (default when no file sets it — no anchors), `shared` or `isolated`. The effective setting is built field by field: defaults, then the user file, then the project file, then a command-line flag (`chrome-shared-window open --shared` / `--isolated`). A file with errors is reported and not used (`open` stops with exit 2 unless a flag is given). `chrome-shared-config` shows the effective setting and checks both files; `chrome-shared-config init --user|--project [--mode shared|isolated]` creates one.
 
 Example: the user file keeps the default (`off`, everything works as before 1.8.0 — CREK included), a project whose sessions run several browser agents at once has a file with `"mode": "shared"`, and a web app's test project one with `"mode": "isolated"`, so its test sessions never see the logins of the chrome-shared profile.
 
@@ -123,7 +124,7 @@ Example: the user file keeps the default (`off`, everything works as before 1.8.
 Off by default; turned on in the config (user or project file, merged field by field like the rest). Meant for telling apart, in the taskbar, the windows of several Claude sessions that share the one browser. **Independent of anchored windows**: the icon's settings and `window.mode` do not depend on each other.
 
 - **Anchored windows** (`window.mode` `shared` / `isolated`) get the icon on `chrome-shared-window open`.
-- **Any window** gets it after the session's `new_page`: a `PostToolUse` hook (`hooks/window-icon`) finds the window of the new tab and gives it the session's icon (keyed by the anchor when the window has one, otherwise by Chrome's window id). In `window.mode` `off` logged-in pages go to the shared main window, so **that window shows the icon of the session that opened a tab there last** (and, as the user works in that main window too, the user sees that icon on it as well).
+- **Any window** gets it after the session's `new_page`: a `PostToolUse` hook (`hooks/session-window`, shared with the window desktop) finds the window of the new tab and gives it the session's icon (keyed by the anchor when the window has one, otherwise by Chrome's window id). In `window.mode` `off` logged-in pages go to the shared main window, so **that window shows the icon of the session that opened a tab there last** (and, as the user works in that main window too, the user sees that icon on it as well).
 - **Cost of the hook**: with the module off (the default), a config with errors or an unsupported desktop it only reads the two config files and exits (about 30 ms, like the subagent hook) and never talks to the browser. On: the first tab in a window about 2 s (drawing, `kbuildsycoca`, finding the window), every further `new_page` in the same window about 0.1 s (one `xprop` while the window still carries its icon).
 
 ```json
@@ -168,6 +169,56 @@ What it does (on `open`, or in the hook): draws a 256×256 PNG (white text, blac
 | XFCE on X11 | not implemented | the window list probably shows `_NET_WM_ICON` | not confirmed |
 | Windows | not implemented | documented per-window AppUserModelID and relaunch icon; not tried on Chrome's windows | https://learn.microsoft.com/en-us/windows/win32/shell/appids |
 | macOS | no | the Dock has one icon per application; only the app changes it | https://developer.apple.com/documentation/appkit/nsdocktile |
+
+## Window desktop (experimental)
+
+Off by default; turned on in the config (user or project file, merged field by field like the rest: a project file that sets only `desktop` keeps `enabled` from the user file). Meant for keeping the browser windows of Claude sessions off the desktop you are working on: on Linux a new Chrome window always opens on the current desktop. **Independent of anchored windows and of the window icon.**
+
+- **Anchored windows** (`window.mode` `shared` / `isolated`) are moved on `chrome-shared-window open`, when that command opens the window. A window that was already open is left where it is.
+- **Other windows**: after the session's `new_page`, the `PostToolUse` hook (`hooks/session-window`) moves the window when the new tab is its only page, i.e. the `new_page` opened a new window (in `window.mode` `off`: the session's `isolatedContext` window). A tab added to a window that was open already — the shared main window in particular — never moves that window.
+- **Once**: a window is moved when it opens. Moved back by hand, it stays.
+- **Cost of the hook**: with both experimental modules off it only reads the two config files and exits (about 30 ms) and never talks to the browser. On: about 0.2 s for a new window, under 0.1 s for a tab in a window that was open already (measured on Plasma 5.27). `open` with the move: about 0.6–0.9 s in all.
+
+```json
+{
+  "version": 1,
+  "chrome_shared_version": "1.9.0",
+  "experimental": {
+    "window_desktop": { "enabled": true, "desktop": 15 }
+  }
+}
+```
+
+and, in one project, the same desktop by its name (only this field changes):
+
+```json
+{
+  "version": 1,
+  "chrome_shared_version": "1.9.0",
+  "experimental": { "window_desktop": { "desktop": "Browser" } }
+}
+```
+
+| Field (`experimental.window_desktop.…`) | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | turn the module on |
+| `desktop` | — (required) | a number 1–100, **1 = the first desktop**, as the desktop switcher counts them (the X11 property counts from 0; the plugin converts), or a name as the desktop shows it (KDE: System Settings → Virtual Desktops), matched without regard to case. A name of digits only that no desktop has counts as a number (`"15"` finds the 15th desktop when none is named `15`) |
+| `if_missing` | `stay` | when that desktop is not there (a number above the count, a name no desktop has): `stay` — the window is left where it opens, with one warning that lists the desktops; `last` — the last desktop is used (on GNOME with dynamic workspaces that is the empty one at the end, so the window gets a workspace of its own). Desktops are never created or removed |
+
+What it does: reads the desktops from the window manager (`xprop -root`: `_NET_SUPPORTED`, `_NET_NUMBER_OF_DESKTOPS`, `_NET_DESKTOP_NAMES`), finds the window's X11 window the same way as the window icon (the `[N]` or title of its tabs, among the windows of the browser's own process), asks the window manager to move it (a `_NET_WM_DESKTOP` client message, sent by `xdotool set_desktop_for_window` or `wmctrl -i -r … -t …`) and reads the window's desktop back: a window manager that ignored the request gives a warning, not a silent success. Your current desktop is never switched and the active window does not change (checked). The window does show on your desktop for a moment before it is moved (Chrome gives no way to open a window on another desktop): about 0.2–0.8 s. `chrome-shared-config` shows the setting, where each field comes from and which desktop it means right now.
+
+**Where it works (EXPERIMENTAL).** The module checks: Linux, an X11 `DISPLAY` (also Xwayland: chrome-shared's Chrome runs as an X11 window with `--ozone-platform=x11`), `xprop`, `xdotool` or `wmctrl`, and a window manager that lists `_NET_WM_DESKTOP` in `_NET_SUPPORTED`. Anything else: one line `experimental.window_desktop is on, but not supported here — <why>; nothing done`. The table is what is known today (test = checked on Plasma 5.27/X11, Chrome 152):
+
+| System / desktop | Moving another program's window | Desktop numbers | How / why not | Source |
+|---|---|---|---|---|
+| KDE Plasma on X11 | **yes** (this module) | fixed count, named (`Desktop 1`…, renamable), 1-based in the switcher, 0-based in X11 | EWMH client message (`xdotool`/`wmctrl`); setting the property with `xprop` does **not** move the window | test |
+| KDE Plasma on Wayland | probably, for chrome-shared's Chrome (Xwayland) | as on X11 | KWin manages Xwayland windows with the same X11 code; native Wayland windows only through a KWin script (D-Bus `org.kde.kwin.Scripting`) — not implemented | not confirmed |
+| GNOME on X11 | yes, by the standard | dynamic by default: the count changes, the last one is always empty; usually no names | Mutter handles `_NET_WM_DESKTOP` requests; a number past the count is ignored (here: a warning, or `if_missing: "last"`) | https://gitlab.gnome.org/GNOME/mutter/-/blob/main/src/x11/window-x11.c |
+| GNOME on Wayland | probably, for chrome-shared's Chrome (Xwayland) | as on X11 | the same Mutter code serves Xwayland windows; native Wayland windows: no public interface (only a Shell extension) | not confirmed |
+| XFCE (X11) | yes, by the standard | fixed count, named | xfwm4 is an EWMH window manager | not confirmed |
+| Sway, Hyprland (Wayland) | not implemented | workspaces by name / number, created on demand | their Xwayland offers no EWMH desktops; their own IPC could do it (`swaymsg '[pid=…] move container to workspace …'`, `hyprctl dispatch movetoworkspacesilent …,pid:…`) | https://man.archlinux.org/man/sway.5.en , https://wiki.hypr.land/0.40.0/configuring/Dispatchers |
+| Windows 10/11 | no | ordered, named (`Desktop 1`…), identified by GUID | `IVirtualDesktopManager::MoveWindowToDesktop` works only for the caller's own windows (others: `E_ACCESSDENIED`); the internal interface changes with Windows builds | https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ivirtualdesktopmanager-movewindowtodesktop , https://devblogs.microsoft.com/oldnewthing/20201123-00/?p=104476 |
+| macOS (Spaces) | no | per display, no names | no public interface; tools that do it (yabai) need System Integrity Protection partly off. The Dock can assign a whole application, not one window, to a desktop | https://github.com/asmvik/yabai/wiki/Disabling-System-Integrity-Protection |
 
 ## Commands
 
@@ -214,6 +265,8 @@ works with Claude Code; it is not affiliated with Google or Anthropic.
 - **Linux** with `google-chrome-stable` and `node` (≥22)
 - macOS and Windows are not supported (the wrapper uses Linux-specific tools:
   `setsid`, GNU `readlink`/`mv -Tf`/`find -newermt`, bash `/dev/tcp` probing)
+- Only for the experimental modules: `xprop` (both), `kbuildsycoca5`/`6` (window icon, KDE),
+  `xdotool` or `wmctrl` (window desktop)
 
 ## Install
 

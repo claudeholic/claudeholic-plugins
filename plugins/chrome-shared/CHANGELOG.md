@@ -2,7 +2,8 @@
 
 ## 1.9.0 — 2026-12-10
 
-Experimental: a taskbar icon of its own for each session window. Off by default.
+Experimental: a taskbar icon of its own for each session window, and a virtual desktop for new
+session windows. Both off by default.
 
 - **`experimental.window_icon`** in the config (user and project file, merged field by field):
   `enabled` (default `false`), `source` — `session_name` (the first `session_name.words` words of
@@ -12,7 +13,7 @@ Experimental: a taskbar icon of its own for each session window. Off by default.
   `directory.max_chars`, default 10) or `text` (1–3 lines of up to 10 characters).
   `"CREK - Rekrutacje automatyczne v2"` with 1 word and 6 characters gives `CREK`.
 - **Independent of anchored windows**: `chrome-shared-window open` gives an anchored window its
-  icon; a new `PostToolUse` hook on `new_page` (`hooks/window-icon`) gives one to the window of
+  icon; a new `PostToolUse` hook on `new_page` (`hooks/session-window`) gives one to the window of
   any new tab, in every `window.mode` — in `off` the shared main window shows the icon of the
   session that opened a tab there last. With the module off the hook only reads the config
   (~30 ms) and never talks to the browser; on, ~2 s for the first tab of a window, ~0.1 s after.
@@ -29,6 +30,19 @@ Experimental: a taskbar icon of its own for each session window. Off by default.
 - **Config**: merging and checks are now generic for every setting (unknown fields reported at
   every level; the origin of each setting by its dotted path in `chrome-shared-config --json`).
   `chrome-shared-config` shows the window icon's state and why it would do nothing here.
+- **`experimental.window_desktop`**: `enabled` (default `false`), `desktop` (a number, 1 = the
+  first desktop, or a name, matched without regard to case; digits that name no desktop count as a
+  number), `if_missing` (`stay` — leave the window where it opens, the default; `last`). A window is
+  moved once, when it opens: on `chrome-shared-window open` when that opens it, and after a
+  `new_page` that opened a new window (the same hook, renamed `hooks/session-window`); a tab added
+  to a window that was open already never moves it. Independent of `window.mode` and of the icon.
+- **How**: a `_NET_WM_DESKTOP` request to the window manager through `xdotool` or `wmctrl`, the
+  window found like the icon's, then read back (a request the window manager ignored gives a
+  warning). Tested on KDE Plasma 5.27 on X11; by the standard GNOME, XFCE and other X11 desktops,
+  and KDE / GNOME on Wayland through Xwayland (untested). Sway and Hyprland (no EWMH desktops),
+  Windows (only a program's own windows) and macOS (no public interface): one warning line and
+  nothing else. The current desktop is never switched; desktops are never created or removed.
+  `chrome-shared-config` shows which desktop the setting means now.
 - **Docs**: the browser's profile is described as what it is — a profile of its own
   (`~/.cache/chrome-devtools-mcp/chrome-shared-profile`), separate from the user's everyday Chrome,
   with the logins made in it. The `shared` and `isolated` texts (README, skill, schema, anchor
