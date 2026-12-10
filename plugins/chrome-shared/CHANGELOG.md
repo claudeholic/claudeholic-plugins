@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.10.0 — 2026-12-10
+
+Every new window gets its desktop and icon, whoever opened it; programs can open a window in front;
+a new user config shows every setting.
+
+- **Window watch in the download keeper** (`lib/cs-window-watch.mjs`): the keeper already holds a
+  CDP connection with target discovery, so every new page target is looked at once; one in a
+  window not seen before means a new window — opened by `chrome-shared-window`, a program's script
+  (CREK's batch), `new_page`, a raw CDP `Target.createTarget`, a link, or the user's Ctrl+N. With
+  `experimental.window_desktop` on it goes to the configured desktop; with
+  `experimental.window_icon` on, a window with an anchor gets its icon a few seconds later (when
+  `chrome-shared-window open` drew it already, that costs one `xprop`). Settings: the user file,
+  plus for an anchored window the project file of the directory the anchor names. Windows open when
+  the keeper connects are never moved. A window without an anchor keeps Chrome's icon unless a
+  session's `new_page` opened it (the `PostToolUse` hook, as before). Off with `CS_WINDOW_WATCH=0`.
+- **A program's window shows the program's name on its icon** (`CREK`), in `open`, the hook and the
+  watch alike: such a window may be shared by sessions.
+- **`chrome-shared-window open --owner … --front`**: a new window in front, focused — for a window
+  the user is to look at now (CREK's batch of postings). `open --json` also gives
+  `anchor_target_id`.
+- **The anchor carries `name_source`** (`derived` / `user`), so the icon of an anchored window
+  drawn by the watch treats a derived session name as no name, as `open` does.
+- **A new user config has every section** with its default (off), the same as a migrated file
+  (built from the `add` steps of `assets/migrations.json`): written on first use and by
+  `chrome-shared-config init --user`. A project file (`init --project`) still holds only
+  `window.mode` — a section with defaults there would turn off what the user file turned on.
+- `assets/migrations.json` 1.10.0: a note for users with the desktop module on.
+
 ## 1.9.0 — 2026-12-10
 
 Windows that programs order, and foreign anchors. Experimental: a taskbar icon of its own for

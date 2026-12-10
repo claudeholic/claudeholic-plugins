@@ -143,7 +143,7 @@ Since 1.8.0 the window mode is set in `chrome-shared.config.json` (format: `asse
 
 | File | Scope |
 |---|---|
-| `~/.claude/chrome-shared.config.json` (env `CS_USER_CONFIG` overrides the path) | the user's default for every project; written with the defaults (`window.mode: "off"`) and the plugin version on first use (`chrome-shared-window open` or `chrome-shared-config`) when there is no config at all |
+| `~/.claude/chrome-shared.config.json` (env `CS_USER_CONFIG` overrides the path) | the user's default for every project; written with the defaults and the plugin version on first use (`chrome-shared-window open` or `chrome-shared-config`) when there is no config at all — since 1.10.0 with every section (`window.mode: "off"`, `anchors`, `experimental.window_icon`, `experimental.window_desktop`, all off), as a migrated file has them, so every setting is there to see |
 | `chrome-shared.config.json` in the project (the nearest one walking up from the working directory, not the home directory itself) | one project, optional (never created automatically); wins over the user file field by field |
 
 ```json
@@ -222,6 +222,8 @@ A user file from 1.8.1, and the same file after the update to 1.9.0:
 Off by default; turned on in the config (user or project file, merged field by field like the rest). Meant for telling apart, in the taskbar, the windows of several Claude sessions that share the one browser. **Independent of anchored windows**: the icon's settings and `window.mode` do not depend on each other.
 
 - **Anchored windows** (`window.mode` `shared` / `isolated`) get the icon on `chrome-shared-window open`.
+- **Every new window with an anchor** (1.10.0), whoever opened it — a program's window such as CREK's batch, a window an older version left, a foreign anchor — gets it from the download keeper, which watches the browser for new windows (a few seconds after it opens; when `open` drew it already, one `xprop`). **A program's window shows the program's name** (CREK), not a session's: it may be shared by sessions.
+- **A window without an anchor and without a session** — the user's own Ctrl+N, a window a script opened over raw CDP — keeps Chrome's own icon: it belongs to no session and to no program, so there is no text to put on it.
 - **Any window** gets it after the session's `new_page`: a `PostToolUse` hook (`hooks/session-window`, shared with the window desktop) finds the window of the new tab and gives it the session's icon (keyed by the anchor when the window has one, otherwise by Chrome's window id). In `window.mode` `off` logged-in pages go to the shared main window, so **that window shows the icon of the session that opened a tab there last** (and, as the user works in that main window too, the user sees that icon on it as well).
 - **Cost of the hook**: with the module off (the default), a config with errors or an unsupported desktop it only reads the two config files and exits (about 30 ms, like the subagent hook) and never talks to the browser. On: the first tab in a window about 2 s (drawing, `kbuildsycoca`, finding the window), every further `new_page` in the same window about 0.1 s (one `xprop` while the window still carries its icon).
 
@@ -272,7 +274,8 @@ What it does (on `open`, or in the hook): draws a 256×256 PNG (white text, blac
 
 Off by default; turned on in the config (user or project file, merged field by field like the rest: a project file that sets only `desktop` keeps `enabled` from the user file). Meant for keeping the browser windows of Claude sessions off the desktop you are working on: on Linux a new Chrome window always opens on the current desktop. **Independent of anchored windows and of the window icon.**
 
-- **Anchored windows** (`window.mode` `shared` / `isolated`) are moved on `chrome-shared-window open`, when that command opens the window. A window that was already open is left where it is.
+- **Every new window** (1.10.0), whoever opened it and however — `chrome-shared-window`, a program's script (CREK's batch), `new_page`, a raw CDP `Target.createTarget`, a link that opens a window, the user's own Ctrl+N — is moved by the download keeper, the plugin's resident process, which already watches every new tab: a tab in a window it has not seen yet means a new window. It reads the user file, and for a window with an anchor also the project file of the directory the anchor names. Windows open when the keeper connects are never moved. Off with `CS_WINDOW_WATCH=0`.
+- **Anchored windows** (`window.mode` `shared` / `isolated`) are also moved on `chrome-shared-window open`, when that command opens the window. A window that was already open is left where it is.
 - **Other windows**: after the session's `new_page`, the `PostToolUse` hook (`hooks/session-window`) moves the window when the new tab is its only page, i.e. the `new_page` opened a new window (in `window.mode` `off`: the session's `isolatedContext` window). A tab added to a window that was open already — the shared main window in particular — never moves that window.
 - **Once**: a window is moved when it opens. Moved back by hand, it stays.
 - **Cost of the hook**: with both experimental modules off it only reads the two config files and exits (about 30 ms) and never talks to the browser. On: about 0.2 s for a new window, under 0.1 s for a tab in a window that was open already (measured on Plasma 5.27). `open` with the move: about 0.6–0.9 s in all.

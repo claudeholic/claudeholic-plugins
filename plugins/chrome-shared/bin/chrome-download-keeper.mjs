@@ -46,6 +46,13 @@
 // older lazy proxy (only with no open connection) with its own version's
 // copy. Never Chrome, never another user's processes. Off with CS_CLEANUP=0.
 //
+// Fourth job (1.10.0), because this process already watches every new tab: every NEW window of the
+// browser — opened by chrome-shared-window, a program's script, new_page, a raw CDP call or the
+// user's Ctrl+N — gets the experimental window modules: the configured virtual desktop, and for a
+// window with an anchor tab its icon (lib/cs-window-watch.mjs). Windows open when the keeper
+// connects are never moved. With both modules off it only reads the config once per new window.
+// Off with CS_WINDOW_WATCH=0.
+//
 // With the cleanup, the files of the experimental window icon (lib/cs-window-icon.mjs) whose
 // window is gone — closed by hand, or the browser restarted — are removed: the .desktop entries
 // and PNGs of this Chrome port whose window (anchor id, or Chrome window id for windows without
@@ -62,6 +69,7 @@ import {syncTabNumbers, SYNC_MS, COLD_START_GRACE_MS} from '../lib/cs-tabnumbers
 import {parsePs, parseListeners, planCleanup, stopProcess, startOwn, CLEANUP_MS} from '../lib/cs-procs.mjs';
 import {parseAnchor} from '../lib/cs-window.mjs';
 import {sweepWindowIcons, openKeys} from '../lib/cs-window-icon.mjs';
+import {createWindowWatch} from '../lib/cs-window-watch.mjs';
 
 const PORT = Number(process.env.CS_CHROME_PORT ?? 9226);
 const VERSION = (() => {
@@ -124,6 +132,8 @@ function portOwner() {
 }
 
 let cdp = null;            // {ws, send}
+let watch = null;          // the window watch of the current connection (lib/cs-window-watch.mjs)
+const WINDOW_WATCH = process.env.CS_WINDOW_WATCH !== '0';
 const armed = new Set();   // context ids carrying our override
 const leases = new Map();  // context id -> number of active leases
 
@@ -148,6 +158,8 @@ function connect(wsUrl) {
       // an override some other CDP client dropped when it disconnected.
       const ctx = msg.params.targetInfo.browserContextId;
       if (ctx) armContexts([ctx]);
+      // A page in a window not seen before: a new window (desktop, icon).
+      watch?.onTarget(msg.params.targetInfo);
     }
   });
   return {ws, send, pending};
@@ -236,11 +248,30 @@ async function tick() {
       log('connection to Chrome closed — waiting for it to come back');
       for (const p of c.pending.values()) p.reject(new Error('closed'));
       cdp = null;
+      watch = null;
       armed.clear();
     });
     cdp = c;
     fs.mkdirSync(DIR, {recursive: true});
     log(`connected to Chrome on ${PORT}; downloads of session windows go to ${DIR}`);
+    if (WINDOW_WATCH) {
+      // The windows open now are not new: taken as seen before discovery reports their tabs.
+      const w = createWindowWatch({
+        port: PORT, log,
+        windowOf: async id => (await c.send('Browser.getWindowForTarget', {targetId: id})).windowId,
+      });
+      try {
+        const {targetInfos = []} = await c.send('Target.getTargets');
+        const ids = [];
+        for (const t of targetInfos.filter(x => x.type === 'page')) {
+          ids.push(await c.send('Browser.getWindowForTarget', {targetId: t.targetId}).then(r => r.windowId, () => null));
+        }
+        w.prime(ids);
+        watch = w;
+      } catch (e) {
+        log(`window watch: off for this connection (${e.message})`);
+      }
+    }
     await cdp.send('Target.setDiscoverTargets', {discover: true});
     await armContexts();
     connectedAt = Date.now();

@@ -214,6 +214,8 @@ chrome-shared-window open --owner crek --role scan --name 20261210-2130 --scope 
   differs: tabs with `tab`, `close-tab`, the rules of "If you are an agent".
 - `--url` / `--file` on `open` open tabs in the window at once; `close --if-empty` closes the
   window only when nothing but its anchor is left in it (otherwise it names what is there).
+  `--front`: a window for the user to look at now (CREK's batch of postings) opens in front,
+  focused; every other window opens behind the user's.
 - An order never takes another owner's window: owners have their own ids. `list --all` shows
   every window with its owner (`list --all --owner crek`: CREK's only).
 - Windows opened by CREK before it ordered them here (its pages `crek-work-anchor.html`,
@@ -271,6 +273,13 @@ of the user file and the project file add up:
 
 A tab whose URL contains `myapp-anchor.html` is then the anchor of a window of `myapp`, with the
 id `myapp-<value of ?win=>` (without `id_param`: one window, id `myapp`).
+
+**Desktop and icon of every window** (`experimental.window_desktop`, `experimental.window_icon`,
+off by default). Since 1.10.0 the plugin itself watches the browser for new windows (its download
+keeper): every new window — whoever opened it, with `chrome-shared-window`, `new_page`, a program's
+script or the user's Ctrl+N — goes to the configured desktop, and a window with an anchor gets its
+icon (a program's window shows the program's name). Nothing to do for you: do not move windows
+yourself, and do not open windows another way to get them there.
 
 ### Always
 

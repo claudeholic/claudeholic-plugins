@@ -125,6 +125,8 @@ export function anchorUrl({ id, mode, role, session, owner = SESSION_OWNER, name
   q.set('session', session.id ?? '');
   if (session.pid) q.set('pid', String(session.pid));
   if (session.name) q.set('name', session.name);
+  // "derived" (a name Claude Code made from the directory) or "user": the window icon reads it.
+  if (session.name && session.name_source) q.set('name_source', session.name_source);
   if (session.cwd) q.set('cwd', session.cwd);
   q.set('opened', opened);
   return u.href;
@@ -135,7 +137,7 @@ function fileName(url) {
 }
 
 const base = (t, fields) => ({
-  session: null, pid: null, name: null, cwd: null, opened: null, wname: null, scope: null, legacy: null, foreign: false,
+  session: null, pid: null, name: null, name_source: null, cwd: null, opened: null, wname: null, scope: null, legacy: null, foreign: false,
   ...fields,
   target_id: t.target_id,
   context_id: t.context_id ?? null,
@@ -173,6 +175,7 @@ export function parseAnchor(t, { foreign = [] } = {}) {
       session: q.get('session') || null,
       pid: q.get('pid') ? Number(q.get('pid')) : null,
       name: q.get('name') || null,
+      name_source: q.get('name_source') || null,
       cwd: q.get('cwd') || null,
       opened: q.get('opened') || null,
     });
@@ -245,13 +248,15 @@ export async function findWindow(d, id, opts = {}) {
   return { anchor: a, window_id: await d.windowOf(a.target_id), warnings };
 }
 
-async function createWindow(d, { id, mode, role, session, owner, name, scope }) {
+async function createWindow(d, { id, mode, role, session, owner, name, scope, front = false }) {
   const url = anchorUrl({ id, mode, role, session, owner, name, scope });
+  // Behind the user's window (focus: false), unless the window is for the user to look at now.
+  const focus = front ? {} : { focus: false };
   if (mode === 'isolated') {
     const context = await d.createContext();
-    await d.create({ url, browserContextId: context, newWindow: true, focus: false });
+    await d.create({ url, browserContextId: context, newWindow: true, ...focus });
   } else {
-    await d.create({ url, newWindow: true, focus: false });
+    await d.create({ url, newWindow: true, ...focus });
   }
   for (let i = 0; i < 30; i++) {
     const w = await findWindow(d, id);
@@ -265,12 +270,14 @@ async function createWindow(d, { id, mode, role, session, owner, name, scope }) 
  * A window. Without `owner`: the session's own — without `extra` its main window (the one already
  * open, or a new one in `mode`), with `extra` always a new window with an anchor of its own.
  * With `owner` (a program): the window of that owner, role, name and scope — the one already open
- * (an older version's anchor included), or a new one in `mode` under its fixed id.
+ * (an older version's anchor included), or a new one in `mode` under its fixed id. `front` (a
+ * program's window only): a new window opens in front, focused — a window for the user to look at
+ * now (CREK's batch of postings); otherwise every window opens behind the user's.
  * Returns {anchor, window_id, created, warnings}.
  */
 export async function openWindow(d, session, { mode = 'shared', extra = false, short, owner = null, role = null,
-  name = null, scope = 'session', foreign = [] }) {
-  if (owner) return openProgramWindow(d, session, { mode, short, owner, role, name, scope, foreign });
+  name = null, scope = 'session', foreign = [], front = false }) {
+  if (owner) return openProgramWindow(d, session, { mode, short, owner, role, name, scope, foreign, front });
   const mine = async () => (await anchors(d)).filter((a) => a.owner === SESSION_OWNER && a.session === session.id);
   const findMain = async () => (await mine()).find((a) => a.role === 'main') ?? null;
   if (!extra) {
@@ -297,7 +304,7 @@ export async function openWindow(d, session, { mode = 'shared', extra = false, s
   }
 }
 
-async function openProgramWindow(d, session, { mode, short, owner, role, name, scope, foreign }) {
+async function openProgramWindow(d, session, { mode, short, owner, role, name, scope, foreign, front }) {
   if (!validOwner(owner)) throw new Error(`not an owner name: ${owner} (2–24 lowercase letters and digits; not "session")`);
   if (!validRole(role)) throw new Error(`not a role: ${role} (1–24 lowercase letters, digits and _)`);
   if (name != null && !validName(name)) throw new Error(`not a window name: ${name} (1–80 letters, digits, - and _)`);
@@ -327,7 +334,7 @@ async function openProgramWindow(d, session, { mode, short, owner, role, name, s
     if (a) return reuse(a);
     const taken = (await anchors(d, { foreign })).find((x) => x.id === id);
     if (taken) throw new Error(`the anchor id ${id} is taken by another window (${describeAnchor(taken)})`);
-    const w = await createWindow(d, { id, mode, role, session, owner, name, scope });
+    const w = await createWindow(d, { id, mode, role, session, owner, name, scope, front });
     w.anchor.tab ??= await d.tabNumberOf(w.anchor.target_id, 3000);
     return { ...w, created: true, warnings: [] };
   } finally {

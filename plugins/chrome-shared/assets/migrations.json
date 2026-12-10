@@ -71,6 +71,24 @@
           "title": "experimental.window_desktop — EXPERIMENTAL virtual desktop for new session windows, off (to turn it on, set enabled and desktop)"
         }
       ]
+    },
+    {
+      "version": "1.10.0",
+      "steps": [
+        {
+          "id": "every-window",
+          "kind": "info",
+          "when": {
+            "in": {
+              "path": "experimental.window_desktop.enabled",
+              "values": [
+                true
+              ]
+            }
+          },
+          "text": "experimental.window_desktop now applies to every new window of the browser — new_page, chrome-shared-window, a program's window (CREK's batch included), a raw CDP call or your own Ctrl+N — not only to session windows; the download keeper watches for new windows. Windows with an anchor also get their icon this way."
+        }
+      ]
     }
   ]
 }

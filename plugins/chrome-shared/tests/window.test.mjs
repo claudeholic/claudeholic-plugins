@@ -98,7 +98,7 @@ test('the anchor URL carries the session and is read back from a target', () => 
   const url = anchorUrl({ id: 'db71c497-1', mode: 'shared', role: 'main', session: S1, opened: 'T' }, 'file:///p/assets/');
   const a = parseAnchor({ type: 'page', url, title: '[7] chrome-shared window', target_id: 'x', context_id: 'c' });
   assert.deepEqual({ ...a }, { id: 'db71c497-1', mode: 'shared', owner: 'session', role: 'main', session: S1.id, pid: S1.pid, name: S1.name,
-    cwd: S1.cwd, opened: 'T', wname: null, scope: null, legacy: null, foreign: false, target_id: 'x', context_id: 'c', tab: 7 });
+    cwd: S1.cwd, opened: 'T', wname: null, scope: null, legacy: null, foreign: false, name_source: null, target_id: 'x', context_id: 'c', tab: 7 });
   // Another plugin version (another path) still counts; another file does not.
   assert.ok(parseAnchor({ type: 'page', url: url.replace('/p/', '/q/1.9.0/') }));
   assert.equal(parseAnchor({ type: 'page', url: url.replace('chrome-shared-anchor', 'crek-anchor') }), null);
@@ -381,4 +381,22 @@ test('the anchor URL of a program window carries owner, role, name and scope; a 
   assert.equal(sessionUrl.get('owner'), null);
   assert.equal(parseAnchor({ type: 'page', url: url.replace('owner=crek', 'owner=session') }), null);
   assert.equal(parseAnchor({ type: 'page', url: url.replace('role=scan', 'role=SCAN') }), null);
+});
+
+// ---------------------------------------------------------------- 1.10.0
+
+test('the anchor carries the session name\'s source (a derived name is no name for the icon)', () => {
+  const url = anchorUrl({ id: 'db71c497-1', mode: 'shared', role: 'main', session: { ...S1, name_source: 'derived' } }, 'file:///p/assets/');
+  assert.equal(parseAnchor({ type: 'page', url, target_id: 'x' }).name_source, 'derived');
+  assert.equal(new URL(anchorUrl({ id: 'db71c497-1', mode: 'shared', role: 'main', session: { ...S1, name: null, name_source: 'derived' } }, 'file:///p/assets/')).searchParams.get('name_source'), null);
+});
+
+test('--front: a program\'s window for the user opens focused; every other window behind', async () => {
+  const d = fakeBrowser();
+  const w = await openWindow(d, S1, { mode: 'shared', short: 'db71c497', owner: 'crek', role: 'batch', name: 'b1', scope: 'browser', front: true });
+  assert.equal(w.created, true);
+  assert.match(d.log[0], /new-window -> w100/);
+  assert.doesNotMatch(d.log[0], /no-focus/);
+  await openWindow(d, S1, { mode: 'shared', short: 'db71c497', owner: 'crek', role: 'work', scope: 'browser' });
+  assert.match(d.log.at(-1), /no-focus/);
 });

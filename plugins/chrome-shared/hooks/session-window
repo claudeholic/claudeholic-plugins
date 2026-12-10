@@ -72,7 +72,8 @@ try {
       if (iconOn) {
         const anchor = inWindow.map(W.parseAnchor).find(Boolean);
         const key = I.windowKey({ anchorId: anchor?.id ?? null, windowId });
-        await I.applyWindowIcon({ d, port: CHROME_PORT, key, session, icon, tabs, findTries: 8 });
+        // A program's window (CREK's) shows the program's name; a session's window, the session's.
+        await I.applyWindowIcon({ d, port: CHROME_PORT, key, session, icon: I.iconSettingsFor(anchor, icon), tabs, findTries: 8 });
       }
     }
   } finally {

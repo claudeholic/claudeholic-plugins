@@ -63,7 +63,7 @@ if (cmd === 'init') {
     process.exit(2);
   }
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, newConfig(opt.mode, pluginVersion()));
+  writeFileSync(path, newConfig(opt.mode, pluginVersion(), { full: opt.level === 'user' }));
   console.log(`wrote ${path} (window.mode: ${opt.mode}${MODES.includes(opt.mode) && opt.mode !== 'off' ? ' — anchored session windows on' : ' — anchored session windows off'})`);
   process.exit(0);
 }

@@ -6,7 +6,7 @@
  *
  *   chrome-shared-window open [--shared|--isolated] [--new] [--url U]... [--file F]...
  *                                                                  # main session: the window, its anchor id
- *   chrome-shared-window open --owner P --role R [--name N] [--scope session|browser] [--shared|--isolated]
+ *   chrome-shared-window open --owner P --role R [--name N] [--scope session|browser] [--shared|--isolated] [--front]
  *                                                                  # a program's window (any window.mode)
  *   chrome-shared-window tab --anchor ID --url U [--url U]... [--file F]...   # new tabs in that window
  *   chrome-shared-window tabs --anchor ID                          # the tabs of that window
@@ -48,7 +48,7 @@ import * as W from '../lib/cs-window.mjs';
 import { sessionInfo, shortSession } from '../lib/cs-session.mjs';
 import { loadConfig, ensureUserConfig, anchorsEnabled } from '../lib/cs-config.mjs';
 import { migrateUserConfig, migrationReport } from '../lib/cs-migrate.mjs';
-import { applyWindowIcon, removeWindowIcon, sweepWindowIcons, openKeys } from '../lib/cs-window-icon.mjs';
+import { applyWindowIcon, removeWindowIcon, sweepWindowIcons, openKeys, iconSettingsFor } from '../lib/cs-window-icon.mjs';
 import { applyWindowDesktop } from '../lib/cs-window-desktop.mjs';
 
 const ASK = 'Ask the session that started you for an anchor (see the chrome-shared-default skill); do not open a window yourself.';
@@ -56,7 +56,7 @@ const ASK = 'Ask the session that started you for an anchor (see the chrome-shar
 function usage(msg) {
   if (msg) console.error(`chrome-shared-window: ${msg}`);
   console.error(`usage: chrome-shared-window open [--shared|--isolated] [--new] [--url URL]... [--file PATH]... [--json]
-       chrome-shared-window open --owner PROGRAM --role ROLE [--name NAME] [--scope session|browser] [--shared|--isolated] [--url URL]... [--file PATH]... [--json]
+       chrome-shared-window open --owner PROGRAM --role ROLE [--name NAME] [--scope session|browser] [--shared|--isolated] [--front] [--url URL]... [--file PATH]... [--json]
        chrome-shared-window tab --anchor ID (--url URL | --file PATH)... [--json]
        chrome-shared-window tabs --anchor ID [--json]
        chrome-shared-window close-tab --anchor ID --tab N [--tab N]... [--target TARGET_ID]... [--json]
@@ -70,7 +70,8 @@ function usage(msg) {
               With --owner: the window a program (plugin) orders for its own work — found again by
               owner, role, name and scope, opened under a fixed id when there is none (shared mode
               unless --isolated), in any window.mode. --scope session (the default): this session's;
-              browser: one for every session.
+              browser: one for every session. --front: a new window opens in front, focused (a
+              window for the user to look at now); otherwise behind the user's window.
               --url / --file: tabs opened in the window right away (as with tab)
   tab         open tabs in the anchored window, in the background: --url (http, https, or
               about:blank for a script's own tab) or --file (a local file, e.g. a PDF); prints [N] | URL
@@ -107,6 +108,7 @@ for (let i = 1; i < argv.length; i++) {
   else if (a === '--role') opt.role = val();
   else if (a === '--name') opt.name = val();
   else if (a === '--scope') opt.scope = val();
+  else if (a === '--front') opt.front = true;
   else if (a === '--all') opt.all = true;
   else if (a === '--json') opt.json = true;
   else if (a === '-h' || a === '--help') usage();
@@ -128,6 +130,7 @@ if (cmd === 'open' && opt.owner) {
   if (opt.scope !== undefined && !W.SCOPES.includes(opt.scope)) usage(`--scope is session or browser, not ${opt.scope}`);
   if (opt.extra) usage('--new is for a session\'s own windows; a program\'s window is one per owner, role, name and scope');
 } else {
+  if (opt.front) usage('--front goes with open --owner (a program\'s window for the user to look at now)');
   if (opt.role !== undefined || opt.name !== undefined || opt.scope !== undefined) usage('--role, --name and --scope go with open --owner');
   if (opt.owner !== undefined && !(cmd === 'list' && W.validOwner(opt.owner))) usage(cmd === 'list' ? `not an owner name: ${opt.owner}` : '--owner goes with open or list');
 }
@@ -234,7 +237,7 @@ async function run() {
     const src = config.sources.find((s) => s.level === origin);
     const w = await W.openWindow(d, session, {
       mode, extra: !!opt.extra, short: shortSession(session.id), foreign,
-      ...(program ? { owner: opt.owner, role: opt.role, name: opt.name ?? null, scope: opt.scope ?? 'session' } : {}),
+      ...(program ? { owner: opt.owner, role: opt.role, name: opt.name ?? null, scope: opt.scope ?? 'session', front: !!opt.front } : {}),
     });
     const a = w.anchor;
     // Leftover icon files of windows that are gone (closed by hand, a browser restart): swept on
@@ -252,12 +255,12 @@ async function run() {
     }
     let icon = null;
     if (!config.errors.length && config.settings.experimental.window_icon.enabled) {
-      icon = await applyWindowIcon({ d, port, key: a.id, session, icon: config.settings.experimental.window_icon, tabs: () => W.windowTabs(d, w) });
+      icon = await applyWindowIcon({ d, port, key: a.id, session, icon: iconSettingsFor(a, config.settings.experimental.window_icon), tabs: () => W.windowTabs(d, w) });
     }
     const tabs = opt.urls.length ? await openTabs(w, opt.urls) : { out: [], lines: [] };
     const from = origin === 'flag' ? 'the command line' : origin === 'program' ? 'the default of a program\'s window' : origin === 'default' ? 'the default — no config sets window.mode' : `the ${origin} config ${src.path}`;
     print({ anchor: a.id, mode: a.mode, owner: a.owner, role: a.role, name: a.wname, scope: a.scope, legacy: a.legacy,
-      created: w.created, window_id: w.window_id, anchor_tab: a.tab,
+      created: w.created, window_id: w.window_id, anchor_tab: a.tab, anchor_target_id: a.target_id,
       mode_from: origin, config: src?.path ?? null, session, warnings: w.warnings ?? [], window_icon: icon, window_desktop: desktop,
       tabs: tabs.out }, [
       `anchor: ${a.id}`,

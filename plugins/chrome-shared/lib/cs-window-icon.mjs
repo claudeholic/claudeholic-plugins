@@ -108,6 +108,22 @@ export function iconLines(icon, session) {
   return { lines, source: 'directory', warnings };
 }
 
+/**
+ * The icon settings for one window. A window a program ordered (owner other than "session", e.g.
+ * CREK's work, scan and batch windows) is the program's, shared by sessions: its icon shows the
+ * program's name in capitals (CREK), whatever the source setting says. A session's window, or a
+ * window without an anchor: the settings as they are.
+ */
+export function iconSettingsFor(anchor, icon) {
+  if (!anchor?.owner || anchor.owner === 'session') return icon;
+  return { ...icon, source: 'text', text: [Array.from(anchor.owner.toUpperCase()).slice(0, 10).join('')] };
+}
+
+/** The session an anchor tab names ({id, pid, name, name_source, cwd}), for the icon of its window. */
+export function sessionFromAnchor(anchor) {
+  return { id: anchor?.session ?? null, pid: anchor?.pid ?? null, name: anchor?.name ?? null, name_source: anchor?.name_source ?? null, cwd: anchor?.cwd ?? null };
+}
+
 // ---------------------------------------------------------------- where it works
 
 /** Is `cmd` an executable on PATH? */

@@ -353,7 +353,7 @@ export function ensureUserConfig({ cwd = process.cwd(), sessionCwd = null, env =
     return { created: false, path, error: err.message };
   }
   try {
-    writeFileSync(path, newConfig(DEFAULTS.window.mode, plugin), { flag: 'wx' });
+    writeFileSync(path, newConfig(DEFAULTS.window.mode, plugin, { full: true }), { flag: 'wx' });
     return { created: true, path, error: null };
   } catch (err) {
     // EEXIST: another session wrote it a moment ago — fine.
@@ -361,7 +361,38 @@ export function ensureUserConfig({ cwd = process.cwd(), sessionCwd = null, env =
   }
 }
 
-/** A new config file's content for `mode` (chrome-shared-config init). */
-export function newConfig(mode, plugin) {
-  return `${JSON.stringify({ $schema: SCHEMA_URL, version: CONFIG_VERSION, chrome_shared_version: plugin, window: { mode } }, null, 2)}\n`;
+/**
+ * Every section a user file gets, with the plugin's defaults (off): the `add` steps of every version
+ * in assets/migrations.json — the same a migrated file gets, so that a new file and an updated one
+ * look alike and every setting is there to see and change. Fields whose default is "not set" (null)
+ * are left out, as in a migration.
+ */
+export function fullSections(migrationsPath = join(PLUGIN_ROOT, 'assets', 'migrations.json')) {
+  const out = {};
+  const m = JSON.parse(readFileSync(migrationsPath, 'utf8'));
+  for (const v of m.versions ?? []) {
+    for (const step of v.steps ?? []) {
+      if (step.kind !== 'add' || getPath(out, step.path) !== undefined) continue;
+      const keys = step.path.split('.');
+      let o = out;
+      for (const k of keys.slice(0, -1)) o = (o[k] ??= {});
+      o[keys.at(-1)] = JSON.parse(JSON.stringify(step.value));
+    }
+  }
+  return out;
+}
+
+/**
+ * A new config file's content for `mode`. `full` (the user file — written on first use, or by
+ * chrome-shared-config init --user): every section with its default, as after a migration. A
+ * project file (init --project) holds only window.mode: it overrides just the fields it sets, so a
+ * section copied there with its defaults would turn off what the user file turned on.
+ */
+export function newConfig(mode, plugin, { full = false } = {}) {
+  const sections = full ? fullSections() : {};
+  const cfg = { $schema: SCHEMA_URL, version: CONFIG_VERSION, chrome_shared_version: plugin, ...sections, window: { ...(sections.window ?? {}), mode } };
+  // A stable order: window first, then the rest as the migrations add them.
+  const { window: win, ...rest } = cfg;
+  const { $schema, version, chrome_shared_version, ...others } = rest;
+  return `${JSON.stringify({ $schema, version, chrome_shared_version, window: win, ...others }, null, 2)}\n`;
 }

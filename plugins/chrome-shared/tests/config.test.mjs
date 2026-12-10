@@ -12,6 +12,7 @@ import {
   checkConfig, loadConfig, findProjectConfig, compareVersions, newConfig, pluginVersion, ensureUserConfig, anchorsEnabled,
   PROJECT_FILE, SCHEMA_PATH, MODES, DEFAULTS, ICON_SOURCES, SETTING_PATHS, DESKTOP_IF_MISSING, DESKTOP_LIMITS,
 } from '../lib/cs-config.mjs';
+import { migrationPlan } from '../lib/cs-migrate.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/chrome-shared-config', import.meta.url));
 // Every test points CS_USER_CONFIG (and HOME for the CLI) into a temporary directory: the real
@@ -158,6 +159,11 @@ test('no config at all: the user file is written with the defaults and the plugi
     assert.deepEqual(checkConfig(cfg, { plugin: '1.8.0' }), { errors: [], warnings: [], notes: [] });
     assert.equal(cfg.chrome_shared_version, '1.8.0');
     assert.equal(cfg.window.mode, 'off', 'the written defaults keep anchors off');
+    // 1.10.0: every section is there with its default (off), as after a migration.
+    assert.deepEqual(Object.keys(cfg), ['$schema', 'version', 'chrome_shared_version', 'window', 'anchors', 'experimental']);
+    assert.deepEqual(cfg.anchors, { foreign: [] });
+    assert.equal(cfg.experimental.window_icon.enabled, false);
+    assert.equal(cfg.experimental.window_desktop.enabled, false);
     const c = loadConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.8.0' });
     assert.equal(c.origin['window.mode'], 'user');
   } finally { sb.done(); }
@@ -381,6 +387,28 @@ test('the schema describes anchors.foreign as the checks do', () => {
   assert.deepEqual(Object.keys(f.items.properties).sort(), ['id_param', 'owner', 'url_contains']);
   assert.deepEqual(f.items.required, ['owner', 'url_contains']);
   assert.deepEqual([f.items.properties.url_contains.minLength, f.items.properties.url_contains.maxLength], [3, 200]);
+});
+
+test('a new user file looks like a migrated one: the same sections and values; a project file holds only window.mode', () => {
+  const fresh = JSON.parse(newConfig('off', '1.10.0', { full: true }));
+  const old = { version: 1, chrome_shared_version: '1.7.0' };
+  const plan = migrationPlan(old, { plugin: '1.10.0' });
+  const migrated = structuredClone(old);
+  for (const a of plan.add) {
+    const keys = a.path.split('.');
+    let o = migrated;
+    for (const k of keys.slice(0, -1)) o = (o[k] ??= {});
+    o[keys.at(-1)] = a.value;
+  }
+  for (const k of ['window', 'anchors', 'experimental']) assert.deepEqual(fresh[k], migrated[k], k);
+  assert.deepEqual(checkConfig(fresh, { plugin: '1.10.0' }), { errors: [], warnings: [], notes: [] });
+  // The defaults it writes are the plugin's: the effective settings are those of no file at all.
+  const sb = sandbox();
+  try {
+    writeFileSync(sb.env.CS_USER_CONFIG, newConfig('off', '1.10.0', { full: true }));
+    assert.deepEqual(loadConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.10.0' }).settings, DEFAULTS);
+  } finally { sb.done(); }
+  assert.deepEqual(Object.keys(JSON.parse(newConfig('shared', '1.10.0'))), ['$schema', 'version', 'chrome_shared_version', 'window']);
 });
 
 test('the tests did not write the real user file', () => {
