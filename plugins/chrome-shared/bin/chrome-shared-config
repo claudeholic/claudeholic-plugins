@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureUserConfig, userConfigPath, newConfig, pluginVersion, anchorsEnabled, MODES, DEFAULTS, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
 import { sessionInfo } from '../lib/cs-session.mjs';
 import { windowIconSupport } from '../lib/cs-window-icon.mjs';
-import { windowDesktopSupport, readDesktops, resolveDesktop, describeDesktops } from '../lib/cs-window-desktop.mjs';
+import { windowDesktopSupport, readDesktops, resolveDesktop, describeDesktops, relativeToLast } from '../lib/cs-window-desktop.mjs';
 import { execFileSync } from 'node:child_process';
 
 function usage(msg) {
@@ -101,7 +101,8 @@ if (icon.enabled) {
 }
 const desk = c.settings.experimental.window_desktop;
 if (desk.enabled) {
-  const what = desk.desktop == null ? '(no desktop set)' : typeof desk.desktop === 'number' ? `desktop ${desk.desktop}` : `the desktop named "${desk.desktop}"`;
+  const what = desk.desktop == null ? '(no desktop set)' : typeof desk.desktop === 'number' ? `desktop ${desk.desktop}`
+    : relativeToLast(desk.desktop) != null ? `desktop "${desk.desktop}" (counted back from the last one when a window opens)` : `the desktop named "${desk.desktop}"`;
   const from = (k) => { const o = c.origin[`experimental.window_desktop.${k}`]; return o === 'default' ? 'default' : `${o} file`; };
   console.log(`window desktop (EXPERIMENTAL): ON (${from('enabled')}) — ${what} (${from('desktop')}), if missing: ${desk.if_missing} (${from('if_missing')})`);
   console.log(anchorsEnabled(c.settings) ? '  a window chrome-shared-window open opens is moved there; other new windows after new_page (hook)'

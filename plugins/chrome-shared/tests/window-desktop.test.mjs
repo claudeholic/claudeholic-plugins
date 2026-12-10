@@ -11,7 +11,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import {
   windowDesktopSupport, desktopTool, parseRootDesktops, resolveDesktop, desktopLabel, describeDesktops,
-  parseWindowDesktop, moveCommand, applyWindowDesktop, ALL_DESKTOPS,
+  parseWindowDesktop, moveCommand, applyWindowDesktop, ALL_DESKTOPS, relativeToLast,
 } from '../lib/cs-window-desktop.mjs';
 import { DEFAULTS } from '../lib/cs-config.mjs';
 
@@ -93,6 +93,36 @@ test('resolveDesktop: a desktop that is not there — stay (default) or last; ne
   assert.equal(resolveDesktop('Mail', gnome, 'last').index, 2);
   assert.match(resolveDesktop(null, gnome).warning, /desktop is not set/);
   assert.match(resolveDesktop(2, { count: 1, names: [] }).warning, /there is 1\)/);
+});
+
+test('"last" and "last-N": counted back from the number of desktops at that moment', () => {
+  assert.deepEqual(['last', 'LAST', ' last-1 ', 'last - 2', 'last-0', 'last-', 'lastx', 'Last-1x', 15, null].map(relativeToLast),
+    [0, 0, 1, 2, 0, null, null, null, null, null]);
+  const kde = parseRootDesktops(KDE_ROOT); // 16 desktops
+  assert.deepEqual(resolveDesktop('last', kde), { index: 15, label: '16 ("Pulpit 16")', warning: null });
+  assert.deepEqual(resolveDesktop('last-1', kde), { index: 14, label: '15 ("Pulpit 15")', warning: null });
+  assert.equal(resolveDesktop('last-15', kde).index, 0);
+  // GNOME with dynamic workspaces: 3 = two in use and the empty one GNOME keeps at the end.
+  const gnome = parseRootDesktops(GNOME_ROOT);
+  assert.equal(resolveDesktop('last', gnome).index, 2); // the empty one: the window gets a workspace of its own
+  assert.equal(resolveDesktop('last-1', gnome).index, 1); // the last one in use
+  assert.equal(resolveDesktop('last', { ...gnome, count: 5 }).index, 4); // one more workspace later: "last" follows
+  // N too large: as if_missing says.
+  const stay = resolveDesktop('last-3', gnome);
+  assert.equal(stay.index, null);
+  assert.match(stay.warning, /"last-3" points before the first desktop \(there are 3\) — the window is left where it opens \(if_missing: "stay"\)/);
+  const last = resolveDesktop('last-3', gnome, 'last');
+  assert.equal(last.index, 2);
+  assert.match(last.warning, /the last one, 3, is used instead/);
+  // The keyword wins over a desktop that happens to be named "last".
+  assert.equal(resolveDesktop('last', { count: 3, names: ['last', 'b', 'c'] }).index, 2);
+});
+
+test('apply: "last-1" moves the window to the desktop before the last one', async () => {
+  const st = fakeX();
+  const r = await run(st, { desk: DESK({ desktop: 'last-1' }) });
+  assert.deepEqual([r.applied, r.index, r.desktop], [true, 14, '15 ("Pulpit 15")']);
+  assert.ok(st.calls.includes('xdotool set_desktop_for_window 0x10 14'));
 });
 
 test('labels and lists of desktops', () => {

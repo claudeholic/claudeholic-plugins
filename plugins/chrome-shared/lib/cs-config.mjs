@@ -26,7 +26,7 @@
  *
  * experimental.window_desktop (1.9.0, EXPERIMENTAL, off by default): a session window is moved to
  * one virtual desktop (workspace) when it opens — by its number (1 = the first, as the desktop's
- * own switcher counts) or by its name; see lib/cs-window-desktop.mjs. Independent of window.mode
+ * own switcher counts), "last" / "last-N" (counted back from the number of desktops) or its name; see lib/cs-window-desktop.mjs. Independent of window.mode
  * and of window_icon; merges leaf by leaf the same way.
  *
  * When there is no config at all (neither file), the commands that read it (chrome-shared-window
@@ -50,7 +50,7 @@ export const ANCHOR_MODES = ['shared', 'isolated'];
 // Experimental window icon (1.9.0, off by default): where the text on the icon comes from.
 export const ICON_SOURCES = ['session_name', 'directory', 'text'];
 export const ICON_LIMITS = Object.freeze({ words: [1, 3], max_chars: [1, 30], lines: 3, line_chars: 10 });
-// Experimental window desktop (1.9.0, off by default): a desktop number (1 = the first) or a name.
+// Experimental window desktop (1.9.0, off by default): a desktop number (1 = the first), "last", "last-N" or a name.
 export const DESKTOP_LIMITS = Object.freeze({ number: [1, 100], name_chars: 60 });
 // What to do when the desktop asked for is not there: leave the window where it opened, or use the last desktop.
 export const DESKTOP_IF_MISSING = ['stay', 'last'];
@@ -97,8 +97,12 @@ const LEAVES = {
   'experimental.window_desktop.enabled': (v) => (typeof v === 'boolean' ? null : 'expected true or false'),
   'experimental.window_desktop.desktop': (v) => {
     if (isInt(v, DESKTOP_LIMITS.number)) return null;
+    const back = typeof v === 'string' ? /^last\s*-\s*(\d+)$/i.exec(v.trim()) : null;
+    if (back && !isInt(Number(back[1]), [1, DESKTOP_LIMITS.number[1] - 1])) {
+      return `"last-N" needs N ${1}–${DESKTOP_LIMITS.number[1] - 1} ("last" is the last desktop, "last-1" the one before it)`;
+    }
     if (typeof v === 'string' && v.trim() && charCount(v.trim()) <= DESKTOP_LIMITS.name_chars) return null;
-    return `expected a desktop number ${DESKTOP_LIMITS.number.join('–')} (1 = the first) or a desktop name (a string of 1–${DESKTOP_LIMITS.name_chars} characters)`;
+    return `expected a desktop number ${DESKTOP_LIMITS.number.join('–')} (1 = the first), "last", "last-N" or a desktop name (a string of 1–${DESKTOP_LIMITS.name_chars} characters)`;
   },
   'experimental.window_desktop.if_missing': (v) => (DESKTOP_IF_MISSING.includes(v) ? null : `expected one of ${DESKTOP_IF_MISSING.map((m) => `"${m}"`).join(', ')}`),
 };

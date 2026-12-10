@@ -131,7 +131,7 @@
                   "maxLength": 60
                 }
               ],
-              "description": "The desktop: a number (1 = the first desktop, counted as the desktop's own switcher counts them; the X11 property counts from 0, the plugin converts) or a name as the desktop shows it (KDE: System Settings > Virtual Desktops; matched without regard to case). A name of digits only that no desktop has counts as a number (\"15\" finds the 15th desktop when none is named \"15\"). Required when enabled."
+              "description": "The desktop: a number (1 = the first desktop, counted as the desktop's own switcher counts them; the X11 property counts from 0, the plugin converts); \"last\" — the last desktop, \"last-N\" — N before it (\"last-1\" the one before the last), counted from the number of desktops when the window is moved, N 1–99, case and spaces around \"-\" do not matter, and it wins over a desktop that happens to be named so (a \"last-N\" before the first desktop is handled as if_missing says; on GNOME with dynamic workspaces \"last\" is the empty workspace GNOME keeps at the end, so every window sent there gets a workspace of its own, and \"last-1\" is the last one in use); or a name as the desktop shows it (KDE: System Settings > Virtual Desktops; matched without regard to case). A name of digits only that no desktop has counts as a number (\"15\" finds the 15th desktop when none is named \"15\"). Required when enabled."
             },
             "if_missing": {
               "enum": [
@@ -139,7 +139,7 @@
                 "last"
               ],
               "default": "stay",
-              "description": "When the desktop is not there (a number above the count, a name no desktop has): stay — leave the window where it opened (one warning); last — move it to the last desktop (on GNOME with dynamic workspaces: the empty one at the end, so the window gets a workspace of its own). Desktops are never created or removed."
+              "description": "When the desktop is not there (a number above the count, a name no desktop has, a \"last-N\" before the first): stay — leave the window where it opened (one warning); last — move it to the last desktop (on GNOME with dynamic workspaces: the empty one at the end, so the window gets a workspace of its own). Useful with a number or a name (\"desktop 5 if there is one, else the last\"); with \"last-N\" it only matters when N is too large. Desktops are never created or removed."
             }
           }
         }

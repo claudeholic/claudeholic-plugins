@@ -12,7 +12,8 @@
  * How (the X11 standard, EWMH; tested on KDE Plasma 5.27 on X11 — tmp notes: pulpit/raport.md):
  *   - the desktops: `xprop -root` _NET_SUPPORTED (must hold _NET_WM_DESKTOP), _NET_NUMBER_OF_DESKTOPS,
  *     _NET_DESKTOP_NAMES. The property counts from 0; the config and the messages count from 1,
- *     as every desktop switcher (KDE, GNOME, XFCE, Windows) shows them;
+ *     as every desktop switcher (KDE, GNOME, XFCE, Windows) shows them. "last" / "last-N" count
+ *     back from the number of desktops at the moment the window is moved;
  *   - the window: the X11 window of the Chrome window, found by the [N] / title of its tabs among the
  *     windows of the browser's process (the same search as the window icon);
  *   - the move: a _NET_WM_DESKTOP client message to the window manager — `xdotool
@@ -100,15 +101,28 @@ export function describeDesktops({ count, names }, max = 20) {
 const norm = (s) => String(s).normalize('NFC').trim().toLocaleLowerCase();
 
 /**
- * The 0-based index of the desktop the config asks for. `want`: a number (1 = the first) or a name
- * (matched without regard to case; a name of digits only that no desktop has counts as a number, so
- * "15" finds the 15th desktop even when it is named "Desktop 15"); `ifMissing`: "stay" | "last".
+ * "last" → 0, "last-2" → 2 (how many desktops before the last one); null when `want` is not of that
+ * form. Case and spaces around "-" do not matter. Checked against the desktop count when used.
+ */
+export function relativeToLast(want) {
+  const m = typeof want === 'string' ? /^last(?:\s*-\s*(\d+))?$/i.exec(want.trim()) : null;
+  return m ? Number(m[1] ?? 0) : null;
+}
+
+/**
+ * The 0-based index of the desktop the config asks for. `want`: a number (1 = the first), "last" /
+ * "last-N" (the last desktop / N before it, counted from the number of desktops at that moment; this
+ * wins over a desktop that happens to be named so) or a name (matched without regard to case; a name
+ * of digits only that no desktop has counts as a number, so "15" finds the 15th desktop even when it
+ * is named "Desktop 15"); `ifMissing`: "stay" | "last" — also when "last-N" points before the first.
  * Returns {index, label, warning}: index null — leave the window where it is (warning says why).
  */
 export function resolveDesktop(want, desktops, ifMissing = 'stay') {
   const { count, names } = desktops;
   let index = null;
+  const back = relativeToLast(want);
   if (typeof want === 'number') index = Number.isInteger(want) && want >= 1 && want <= count ? want - 1 : null;
+  else if (back != null) index = count - 1 - back >= 0 ? count - 1 - back : null;
   else if (typeof want === 'string' && want.trim()) {
     const i = names.findIndex((n) => norm(n) === norm(want));
     if (i >= 0 && i < count) index = i;
@@ -117,8 +131,10 @@ export function resolveDesktop(want, desktops, ifMissing = 'stay') {
     return { index: null, label: null, warning: 'experimental.window_desktop.desktop is not set — no desktop to move the window to' };
   }
   if (index != null) return { index, label: desktopLabel(index, names), warning: null };
-  const what = typeof want === 'number' ? `desktop ${want} does not exist (there ${count === 1 ? 'is 1' : `are ${count}`})`
-    : `no desktop is named "${want.trim()}"`;
+  const there = `there ${count === 1 ? 'is 1' : `are ${count}`}`;
+  const what = typeof want === 'number' ? `desktop ${want} does not exist (${there})`
+    : back != null ? `"${want.trim()}" points before the first desktop (${there})`
+      : `no desktop is named "${want.trim()}"`;
   const list = `desktops: ${describeDesktops(desktops)}`;
   if (ifMissing === 'last' && count > 0) {
     return { index: count - 1, label: desktopLabel(count - 1, names), warning: `${what} — the last one, ${desktopLabel(count - 1, names)}, is used instead (if_missing: "last"); ${list}` };

@@ -373,15 +373,18 @@ const desk = (o) => ({ version: 1, chrome_shared_version: '1.9.0', experimental:
 
 test('experimental.window_desktop: off by default; a number or a name; bad values are errors', () => {
   assert.deepEqual(DEFAULTS.experimental.window_desktop, { enabled: false, desktop: null, if_missing: 'stay' });
-  for (const good of [{ enabled: true, desktop: 15 }, { enabled: true, desktop: 'Pulpit 15', if_missing: 'last' }, { desktop: 1 }, { desktop: 100 }, { desktop: 'Ąę' }]) {
+  for (const good of [{ enabled: true, desktop: 15 }, { enabled: true, desktop: 'Pulpit 15', if_missing: 'last' }, { desktop: 1 }, { desktop: 100 }, { desktop: 'Ąę' },
+    { desktop: 'last' }, { desktop: 'last-1' }, { desktop: 'Last - 99' }]) {
     assert.deepEqual(checkConfig(desk(good), { plugin: '1.9.0' }), { errors: [], warnings: [], notes: [] }, JSON.stringify(good));
   }
   const bad = (o) => checkConfig(desk(o)).errors.join(' | ');
   assert.match(bad({ enabled: 1 }), /window_desktop.enabled is 1 — expected true or false/);
   for (const v of [0, 101, 2.5, -1, '', '   ', null, true, [15]]) {
-    assert.match(bad({ desktop: v }), /desktop is .* — expected a desktop number 1–100 \(1 = the first\) or a desktop name/, JSON.stringify(v));
+    assert.match(bad({ desktop: v }), /desktop is .* — expected a desktop number 1–100 \(1 = the first\), "last", "last-N" or a desktop name/, JSON.stringify(v));
   }
   assert.match(bad({ desktop: 'x'.repeat(61) }), /desktop name/);
+  assert.match(bad({ desktop: 'last-0' }), /"last-N" needs N 1–99/);
+  assert.match(bad({ desktop: 'last-100' }), /"last-N" needs N 1–99/);
   assert.match(bad({ if_missing: 'create' }), /if_missing is "create" — expected one of "stay", "last"/);
   assert.match(checkConfig(desk({ screen: 2 })).warnings.join(), /experimental.window_desktop.screen is not a field/);
   assert.match(checkConfig(desk({ enabled: true })).notes.join(), /sets no experimental.window_desktop.desktop/);

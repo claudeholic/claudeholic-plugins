@@ -31,8 +31,11 @@ session windows. Both off by default.
   every level; the origin of each setting by its dotted path in `chrome-shared-config --json`).
   `chrome-shared-config` shows the window icon's state and why it would do nothing here.
 - **`experimental.window_desktop`**: `enabled` (default `false`), `desktop` (a number, 1 = the
-  first desktop, or a name, matched without regard to case; digits that name no desktop count as a
-  number), `if_missing` (`stay` — leave the window where it opens, the default; `last`). A window is
+  first desktop; `"last"` or `"last-N"`, counted back from the number of desktops when the window is
+  moved — on GNOME's dynamic workspaces `"last"` is the empty workspace at the end, so each window
+  gets one of its own; or a name, matched without regard to case; digits that name no desktop
+  count as a number), `if_missing` (`stay` — leave the window where it opens, the default; `last`;
+  also used for a `"last-N"` before the first desktop). A window is
   moved once, when it opens: on `chrome-shared-window open` when that opens it, and after a
   `new_page` that opened a new window (the same hook, renamed `hooks/session-window`); a tab added
   to a window that was open already never moves it. Independent of `window.mode` and of the icon.
