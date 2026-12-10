@@ -13,6 +13,11 @@
  * first writes the user file with the defaults and the plugin's version (so does
  * chrome-shared-window open); the project file is never created automatically.
  *
+ * Before it reads them, check brings a user file written for an older chrome-shared up to this
+ * version, once (lib/cs-migrate.mjs): the settings added since then with their defaults (off), the
+ * user's values kept, a backup in <config dir>/chrome-shared-backups/; it prints what was added
+ * (--json: "migration"). The project file is never migrated.
+ *
  * init writes a new file (the user one, or the project one in the working directory) with the
  * plugin's version; an existing file is left alone unless --force.
  *
@@ -22,6 +27,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { loadConfig, ensureUserConfig, userConfigPath, newConfig, pluginVersion, anchorsEnabled, MODES, DEFAULTS, PROJECT_FILE, SCHEMA_PATH } from '../lib/cs-config.mjs';
 import { sessionInfo } from '../lib/cs-session.mjs';
+import { migrateUserConfig, migrationReport } from '../lib/cs-migrate.mjs';
 import { windowIconSupport } from '../lib/cs-window-icon.mjs';
 import { windowDesktopSupport, readDesktops, resolveDesktop, describeDesktops, relativeToLast } from '../lib/cs-window-desktop.mjs';
 import { execFileSync } from 'node:child_process';
@@ -64,15 +70,20 @@ if (cmd === 'init') {
 
 const session = sessionInfo();
 const made = ensureUserConfig({ sessionCwd: session.cwd });
+// A user file written for an older chrome-shared: brought up to this version once (lib/cs-migrate.mjs).
+const migration = migrateUserConfig();
 const c = loadConfig({ sessionCwd: session.cwd });
 if (opt.json) {
   console.log(JSON.stringify({ settings: c.settings, anchors: anchorsEnabled(c.settings), origin: c.origin, plugin: c.plugin, created: made.created ? made.path : null,
-    create_error: made.error, sources: c.sources.map(({ data, ...s }) => s), errors: c.errors }, null, 1));
+    create_error: made.error,
+    migration: migration.status === 'migrated' || migration.status === 'error' ? migration : null, sources: c.sources.map(({ data, ...s }) => s), errors: c.errors }, null, 1));
   process.exit(c.errors.length ? 1 : 0);
 }
 console.log(`chrome-shared-config — plugin ${c.plugin ?? '?'}, schema ${SCHEMA_PATH}`);
 if (made.created) console.log(`\nno config yet — wrote ${made.path} with the defaults (window.mode: ${DEFAULTS.window.mode})`);
 else if (made.error) console.log(`\nWARNING  could not write ${made.path} (${made.error}) — the defaults apply`);
+const migrated = migrationReport(migration);
+if (migrated.length) console.log(`\n${migrated.join('\n')}`);
 for (const s of c.sources) {
   console.log(`\n${s.level} file: ${s.path ?? `(none — no ${PROJECT_FILE} walking up from ${process.cwd()})`}${s.path && !s.exists ? ' (not there)' : ''}`);
   for (const e of s.errors) console.log(`  ERROR    ${e}`);

@@ -86,6 +86,29 @@ each session window, and a virtual desktop for new session windows. Both off by 
   (`~/.cache/chrome-devtools-mcp/chrome-shared-profile`), separate from the user's everyday Chrome,
   with the logins made in it. The `shared` and `isolated` texts (README, skill, schema, anchor
   page, code comments) no longer call it the user's profile or the user's logins.
+- **Config migration after an update** (modelled on CREK's): the user file
+  (`~/.claude/chrome-shared.config.json`) written for an older chrome-shared is brought up to the
+  plugin's version once, on the first `chrome-shared-window` command (any) or `chrome-shared-config`
+  of the new version (`lib/cs-migrate.mjs`). Before 1.9.0 an update only printed a note, so the new
+  sections never reached the file. The settings added since the file's `chrome_shared_version` are
+  written with their defaults (all off: nothing changes until edited) and `chrome_shared_version`
+  is set; the user's values (`window.mode` included) and sections the file has already are kept,
+  and the text changes as little as possible (new members before the closing brace in the file's
+  own indentation, the version replaced in place; rewritten whole only when that fails). A backup
+  first: `<config dir>/chrome-shared-backups/chrome-shared.config.json.<old version>.<YYYYMMDD-HHMM>`
+  (0600 in a 0700 directory, the newest 10 kept). What was added is printed (`chrome-shared-window`:
+  stderr; `chrome-shared-config`: at the top, `--json`: `migration`). Two sessions at once: a lock
+  file next to the config, the file re-read under the lock, a temporary file renamed over it; a file
+  changed meanwhile is left for the next run. A symlinked user file: the target is updated. Not
+  migrated: a file with errors (reported as before), one for a newer plugin, and the project file
+  (it overrides only the fields it sets; `chrome-shared-config` notes its old version with a text
+  that says so). The steps are data, `assets/migrations.json`: 1.8.0 `window.mode` (`off`, for a
+  file without `chrome_shared_version` only), 1.8.1 a note when the file keeps `shared` /
+  `isolated` (1.8.0 wrote `shared` by itself), 1.9.0 `anchors.foreign`,
+  `experimental.window_icon`, `experimental.window_desktop`. Tests: `tests/migrate.test.mjs`
+  (every added value equals the plugin's default, the effective settings are the same before and
+  after, layouts, once only, the lock, four processes at once, the CLIs, the real user file never
+  touched).
 ## 1.8.2 — 2026-12-10
 
 Tab numbers in PDF tabs, and a browser that follows plugin updates.

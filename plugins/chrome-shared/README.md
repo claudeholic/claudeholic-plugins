@@ -159,6 +159,64 @@ Since 1.8.0 the window mode is set in `chrome-shared.config.json` (format: `asse
 
 Example: the user file keeps the default (`off`, everything works as before 1.8.0 — CREK included), a project whose sessions run several browser agents at once has a file with `"mode": "shared"`, and a web app's test project one with `"mode": "isolated"`, so its test sessions never see the logins of the chrome-shared profile.
 
+### After a plugin update (1.9.0)
+
+Claude Code runs nothing when a plugin is updated, so the user file is brought up to date the first time a newer chrome-shared reads it: on the first `chrome-shared-window` command (any of them) or `chrome-shared-config` of that version, once.
+
+- The settings added since the file's `chrome_shared_version` are written into it with their defaults — all of them off, so nothing changes until you edit them; you just see the new sections. `chrome_shared_version` is set to the plugin's version.
+- Your own values are never changed (`window.mode` included), and a section you have already, even partly filled, is left as it is. The rest of the text stays as it was: the new sections go before the closing brace in the file's own indentation.
+- Before the write, a backup: `~/.claude/chrome-shared-backups/chrome-shared.config.json.<old version>.<YYYYMMDD-HHMM>` (file `0600`, directory `0700`, the newest 10 kept).
+- What was added is printed (by `chrome-shared-window` on stderr, by `chrome-shared-config` at the top; `--json`: `migration`).
+- Not touched: a file with errors (reported as before, fix it and the next run migrates it), a file for a newer plugin, and the **project file** — it overrides only the fields it sets, so nothing is missing there; `chrome-shared-config` notes its old version.
+- Two sessions at once: a lock file next to the config (`chrome-shared.config.json.migrating`), the file re-read under it, written to a temporary file and renamed over the old one; a file you change in the same moment is left alone until the next run.
+- The steps are data, `assets/migrations.json` (per version: `add` a setting with its default, or an `info` note); each new version that adds settings appends its entry.
+
+A user file from 1.8.1, and the same file after the update to 1.9.0:
+
+```json
+{
+  "$schema": "…/chrome-shared.schema.json",
+  "version": 1,
+  "chrome_shared_version": "1.8.1",
+  "window": {
+    "mode": "off"
+  }
+}
+```
+
+```json
+{
+  "$schema": "…/chrome-shared.schema.json",
+  "version": 1,
+  "chrome_shared_version": "1.9.0",
+  "window": {
+    "mode": "off"
+  },
+  "anchors": {
+    "foreign": []
+  },
+  "experimental": {
+    "window_icon": {
+      "enabled": false,
+      "source": "session_name",
+      "session_name": {
+        "words": 1,
+        "max_chars": 5
+      },
+      "directory": {
+        "max_chars": 10
+      }
+    },
+    "window_desktop": {
+      "enabled": false,
+      "if_missing": "stay"
+    }
+  }
+}
+```
+
+`experimental.window_icon.text` and `experimental.window_desktop.desktop` have no default value, so they are not written; add them when you turn the module on (see the sections below).
+
 ## Window icon (experimental)
 
 Off by default; turned on in the config (user or project file, merged field by field like the rest). Meant for telling apart, in the taskbar, the windows of several Claude sessions that share the one browser. **Independent of anchored windows**: the icon's settings and `window.mode` do not depend on each other.
@@ -274,7 +332,7 @@ On `PATH` in Claude Code sessions (the plugin's `bin/`):
 | `chrome-shared-window close-tab --anchor ID --tab N` | close tabs of that window (refuses others and the anchor) |
 | `chrome-shared-window close --anchor ID [--keep N,M]` | close the window, the anchor last (it stays when tabs are kept) |
 | `chrome-shared-window list [--all]` | the anchored windows of this session (`--all`: of every session) |
-| `chrome-shared-config [init …]` | show the effective mode (`anchored session windows: ON/OFF`, the experimental window icon) and check the config, or create a config file |
+| `chrome-shared-config [init …]` | show the effective mode (`anchored session windows: ON/OFF`, the experimental window icon) and check the config (bringing a user file from an older version up to date first), or create a config file |
 | `chrome-shared-download --tab N --dir DIR` | downloads of one window into a chosen directory |
 
 `chrome-shared-window` exit codes: 0 done; 1 no browser or a browser error; 2 usage or config error; 3 no window with that anchor is open (closed, or the browser restarted — ask the session for a new anchor); 4 a tab was not in the window (nothing done to it). Every command takes `--json`.

@@ -41,6 +41,11 @@
  * (ensureUserConfig), so that the user has a file to look at and edit. The project file is never
  * created automatically.
  *
+ * A USER file written for an older chrome-shared is brought up to the plugin's version once, by
+ * chrome-shared-window (every command) and chrome-shared-config before they read it: the settings
+ * added since then are written with their defaults (off), the user's values are kept, a backup is
+ * made (lib/cs-migrate.mjs, assets/migrations.json). The project file is never migrated.
+ *
  * Hand-written checks against the schema (no JSON Schema validator: the plugin needs no packages).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -224,7 +229,7 @@ export function findProjectConfig(starts, { home = homedir() } = {}) {
 }
 
 /** Problems of one parsed config file: {errors, warnings, notes}. */
-export function checkConfig(cfg, { plugin = null } = {}) {
+export function checkConfig(cfg, { plugin = null, level = 'user' } = {}) {
   const errors = [];
   const warnings = [];
   const notes = [];
@@ -245,7 +250,12 @@ export function checkConfig(cfg, { plugin = null } = {}) {
   } else if (plugin && SEMVER.test(plugin)) {
     const c = compareVersions(cfg.chrome_shared_version, plugin);
     if (c > 0) warnings.push(`chrome_shared_version ${cfg.chrome_shared_version} is newer than this plugin (${plugin}) — update the plugin`);
-    else if (c < 0) notes.push(`written for chrome-shared ${cfg.chrome_shared_version}; the plugin is ${plugin} (no changes to the format since then — set chrome_shared_version to "${plugin}" when convenient)`);
+    else if (c < 0) {
+      notes.push(`written for chrome-shared ${cfg.chrome_shared_version}; the plugin is ${plugin}`
+        + (level === 'project'
+          ? ` — a project file sets only the fields it overrides, so nothing is missing (newer settings come from the user file or the defaults); set chrome_shared_version to "${plugin}" when convenient`
+          : ` — chrome-shared-window and chrome-shared-config bring the user file up to date by themselves (new settings added, off; your values kept)`));
+    }
   }
   if (cfg.$schema !== undefined && typeof cfg.$schema !== 'string') errors.push('$schema must be a string');
   for (const [path, fields] of Object.entries(OBJECTS)) {
@@ -283,7 +293,7 @@ function readFile(level, path, plugin) {
     src.errors.push(`not valid JSON — ${err.message}`);
     return src;
   }
-  Object.assign(src, checkConfig(src.data, { plugin }), { data: src.data });
+  Object.assign(src, checkConfig(src.data, { plugin, level }), { data: src.data });
   return src;
 }
 

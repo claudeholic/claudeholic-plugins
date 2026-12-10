@@ -34,6 +34,9 @@
  * Both apply to program windows the same way.
  * See lib/cs-window.mjs for how the window and its anchor work.
  *
+ * Every command first brings a user config written for an older chrome-shared up to this version
+ * (lib/cs-migrate.mjs; once, with a backup; what was added goes to stderr).
+ *
  * Exit: 0 — done; 1 — no browser, or the browser failed; 2 — usage or config error, or a foreign
  * window asked to close; 3 — no window with that anchor is open; 4 — a tab was not in the window
  * (nothing done to it).
@@ -44,6 +47,7 @@ import { findSharedBrowser, navigableUrl } from '../lib/cs-cdp.mjs';
 import * as W from '../lib/cs-window.mjs';
 import { sessionInfo, shortSession } from '../lib/cs-session.mjs';
 import { loadConfig, ensureUserConfig, anchorsEnabled } from '../lib/cs-config.mjs';
+import { migrateUserConfig, migrationReport } from '../lib/cs-migrate.mjs';
 import { applyWindowIcon, removeWindowIcon, sweepWindowIcons, openKeys } from '../lib/cs-window-icon.mjs';
 import { applyWindowDesktop } from '../lib/cs-window-desktop.mjs';
 
@@ -153,6 +157,9 @@ if (cmd === 'open') {
   if (made.created) console.error(`chrome-shared-window: no config yet — wrote ${made.path} with the defaults (window.mode: off); edit it, or add a project file (chrome-shared-config)`);
   else if (made.error) console.error(`chrome-shared-window: warning: could not write ${made.path} (${made.error}) — using the defaults`);
 }
+// A user file written for an older chrome-shared: brought up to this version once (settings added
+// since then with their defaults, the user's values kept, a backup made).
+for (const l of migrationReport(migrateUserConfig())) console.error(`chrome-shared-window: ${l}`);
 const config = loadConfig({ sessionCwd: session.cwd, flags: { mode: program ? undefined : opt.mode } });
 if (config.errors.length) {
   if (cmd === 'open' && !program) {

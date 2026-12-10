@@ -20,7 +20,7 @@
     "chrome_shared_version": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "description": "The chrome-shared version this file was written for. chrome-shared-config warns when it is newer than the installed plugin and notes when it is older."
+      "description": "The chrome-shared version this file was written for. chrome-shared-config warns when it is newer than the installed plugin. When it is older, the user file is brought up to date once by chrome-shared-window or chrome-shared-config (1.9.0: settings added since then written with their defaults, the user's values kept, a backup in chrome-shared-backups/ next to the file); a project file only gets a note."
     },
     "window": {
       "type": "object",

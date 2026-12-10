@@ -1,0 +1,76 @@
+{
+  "format": 1,
+  "about": "What the user config (~/.claude/chrome-shared.config.json) gets when it was written for an older chrome-shared. lib/cs-migrate.mjs takes the steps of every version after the file's chrome_shared_version (none: older than any) up to the plugin's own, once, on the first chrome-shared-window or chrome-shared-config run of the new version: it backs the file up, applies the steps and sets chrome_shared_version to the plugin's version. Kinds: add — a setting (or a whole section) the file does not have yet is added with `value`, which must be the plugin's default (tests check it), so that adding it changes nothing the user gets; a path the file already has is left as it is, whatever its value. info — nothing is changed; `text` is printed when `when` holds. Conditions (when): {present: path}, {absent: path}, {in: {path, values}}; a path is dotted. The project file is never migrated: it overrides only the fields it sets. A new version appends its own entry; versions with nothing to add need none.",
+  "versions": [
+    {
+      "version": "1.8.0",
+      "steps": [
+        {
+          "id": "window-mode",
+          "kind": "add",
+          "path": "window.mode",
+          "value": "off",
+          "title": "window.mode — anchored session windows: off (the default since 1.8.1; \"shared\" or \"isolated\" turn them on)"
+        }
+      ]
+    },
+    {
+      "version": "1.8.1",
+      "steps": [
+        {
+          "id": "mode-default-off",
+          "kind": "info",
+          "when": {
+            "in": {
+              "path": "window.mode",
+              "values": [
+                "shared",
+                "isolated"
+              ]
+            }
+          },
+          "text": "window.mode stays as this file sets it (anchored session windows on). Since 1.8.1 the default is \"off\"; the file written automatically by 1.8.0 had \"shared\" — set \"off\" if you never chose it."
+        }
+      ]
+    },
+    {
+      "version": "1.9.0",
+      "steps": [
+        {
+          "id": "anchors-foreign",
+          "kind": "add",
+          "path": "anchors.foreign",
+          "value": [],
+          "title": "anchors.foreign — anchor pages of other programs treated as window anchors (none)"
+        },
+        {
+          "id": "window-icon",
+          "kind": "add",
+          "path": "experimental.window_icon",
+          "value": {
+            "enabled": false,
+            "source": "session_name",
+            "session_name": {
+              "words": 1,
+              "max_chars": 5
+            },
+            "directory": {
+              "max_chars": 10
+            }
+          },
+          "title": "experimental.window_icon — EXPERIMENTAL taskbar icon for each session window (KDE on X11), off"
+        },
+        {
+          "id": "window-desktop",
+          "kind": "add",
+          "path": "experimental.window_desktop",
+          "value": {
+            "enabled": false,
+            "if_missing": "stay"
+          },
+          "title": "experimental.window_desktop — EXPERIMENTAL virtual desktop for new session windows, off (to turn it on, set enabled and desktop)"
+        }
+      ]
+    }
+  ]
+}
