@@ -6,7 +6,7 @@
 // patrz sekcja na końcu pliku i title-guard.js.
 
 import {
-  CHECK_DELAY_MS, guardStep, hasOwnPrefix, isRestorableUrl, restoredTitle,
+  CHECK_DELAY_MS, adoptNumbers, guardStep, hasOwnPrefix, isRestorableUrl, prefixNumber, restoredTitle,
 } from './title-guard.js';
 
 let queue = Promise.resolve();
@@ -52,11 +52,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // Karty otwarte zanim wystartował service worker (np. po instalacji
 // rozszerzenia albo restarcie przeglądarki) — ponumeruj po kolei okien/kart.
-chrome.tabs.query({}).then(tabs => {
-  tabs.sort((a, b) => (a.windowId - b.windowId) || (a.index - b.index));
-  for (const t of tabs) {
-    if (t.id !== undefined && t.id >= 0) assignNumber(t.id);
+// Karta, która już pokazuje "[N]" (nadany przez wcześniejszą kopię tego
+// rozszerzenia, np. przed podmianą na nową wersję pluginu), zatrzymuje N.
+// Pierwsze zadanie w kolejce stanu: zapytania content scriptów czekają na nie.
+async function claimOf(tab) {
+  const n = prefixNumber(tab.title);
+  if (n !== null || !isRestorableUrl(tab.url)) return n;
+  // Tytuł karty bez numeru (np. karta PDF): numer może być w document.title strony.
+  try {
+    const probe = chrome.scripting.executeScript({target: {tabId: tab.id}, func: () => document.title});
+    const timeout = new Promise(resolve => setTimeout(() => resolve([]), 1000));
+    const [r] = await Promise.race([probe, timeout]);
+    return prefixNumber(r?.result);
+  } catch {
+    return null;
   }
+}
+
+withState(async state => {
+  const tabs = (await chrome.tabs.query({}))
+    .filter(t => t.id !== undefined && t.id >= 0 && state.tabs[t.id] === undefined)
+    .sort((a, b) => (a.windowId - b.windowId) || (a.index - b.index));
+  const claims = await Promise.all(tabs.map(async t => ({id: t.id, claim: await claimOf(t)})));
+  adoptNumbers(state, claims);
+  // Karty, których tytuł nie zmieni się sam (np. PDF otwarty przed podmianą
+  // rozszerzenia), też przechodzą przez sprawdzenie tytułu w tle.
+  for (const t of tabs) scheduleCheck(t.id);
 });
 
 // ---- Background check of the title (the content script stays the main way) ----

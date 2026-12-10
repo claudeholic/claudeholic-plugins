@@ -67,3 +67,40 @@ export function guardStep(entry, now, limit = RESTORE_LIMIT, windowMs = RESTORE_
   if (times.length >= limit) return { allowed: false, entry: { times, tripped: true } };
   return { allowed: true, entry: { times: [...times, now], tripped: false } };
 }
+
+/** The number in a "[N] ..." title, or null. */
+export function prefixNumber(title) {
+  const m = /^\[(\d+)\](?:\s|$)/.exec(String(title ?? ''));
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Numbers for tabs the background finds open without a number, e.g. right
+ * after a plugin update swapped this extension for a newer copy. A tab keeps
+ * the number it already shows (`claim`: from its title, or from its page's
+ * document.title where a viewer hides it, as in PDF tabs) unless another tab
+ * already has that number; the rest get new numbers in the given order.
+ * `tabs`: [{id, claim}] in window/index order. `state` ({next, tabs:
+ * {tabId: n}}) is changed in place and returned.
+ */
+export function adoptNumbers(state, tabs) {
+  const taken = new Set(Object.values(state.tabs));
+  const fresh = [];
+  for (const { id, claim } of tabs) {
+    if (id === undefined || id < 0 || state.tabs[id] !== undefined) continue;
+    if (Number.isSafeInteger(claim) && claim > 0 && !taken.has(claim)) {
+      state.tabs[id] = claim;
+      taken.add(claim);
+      if (claim >= state.next) state.next = claim + 1;
+    } else {
+      fresh.push(id);
+    }
+  }
+  for (const id of fresh) {
+    state.tabs[id] = state.next;
+    state.next += 1;
+  }
+  return state;
+}

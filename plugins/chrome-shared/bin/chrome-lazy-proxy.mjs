@@ -19,6 +19,9 @@ const PROFILE = process.env.CS_PROFILE ?? `${process.env.HOME}/.cache/chrome-dev
 // The load does not survive a browser restart, so we repeat it on every cold
 // start; the ID of an unpacked extension derives from its path, so a repeated
 // call merely reloads the same entry.
+// This proxy is never replaced by a newer plugin version, so the path below
+// stays the one of the version that started it. The download keeper swaps
+// the loaded copy for its own version's right after (lib/cs-tabnumbers.mjs).
 const TAB_NUMBERS_EXT = new URL('../extension/tab-numbers', import.meta.url).pathname;
 const TAB_NUMBERS = process.env.CS_TAB_NUMBERS !== '0' && fs.existsSync(TAB_NUMBERS_EXT);
 

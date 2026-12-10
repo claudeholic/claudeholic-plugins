@@ -31,12 +31,22 @@
 // version replaces an older running keeper. Never starts Chrome: it only
 // watches the CDP port directly (not the lazy proxy, which would wake it).
 // Logs to stdout (the wrapper sends it to chrome-shared.log).
+//
+// Second job, because this is the resident process a newer plugin version
+// replaces: it keeps the browser on the tab-numbering extension of its own
+// plugin version (lib/cs-tabnumbers.mjs). On connecting to Chrome and every
+// 10 s it swaps any other copy (e.g. the one an old lazy proxy loaded from an
+// old plugin directory) for its own, in place: no Chrome restart, windows and
+// tabs stay, tabs keep their numbers. Off with CS_TAB_NUMBERS=0, like the
+// proxy's own load.
 
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {syncTabNumbers, SYNC_MS, COLD_START_GRACE_MS} from '../lib/cs-tabnumbers.mjs';
 
 const PORT = Number(process.env.CS_CHROME_PORT ?? 9226);
 const VERSION = (() => {
@@ -48,6 +58,8 @@ const VERSION = (() => {
 const SOCKET = `\0chrome-shared-download-keeper-${process.getuid()}-${PORT}`;
 const POLL_MS = 2000;      // how often to look for a (re)started Chrome
 const REARM_DELAY_MS = 300; // after a lease ends
+const TAB_NUMBERS_EXT = fileURLToPath(new URL('../extension/tab-numbers', import.meta.url));
+const TAB_NUMBERS = process.env.CS_TAB_NUMBERS !== '0';
 
 function log(...a) {
   console.log(`${new Date().toISOString()} [download-keeper ${VERSION}:${process.pid}] ${a.join(' ')}`);
@@ -159,9 +171,38 @@ function chromePortOpen() {
   });
 }
 
+// ---- tab-numbering extension of this plugin version ---------------------------
+
+let connectedAt = 0;
+let lastSync = 0;
+let syncing = false;
+let syncBroken = false; // a refused step: no more tries until Chrome reconnects
+async function syncExtension() {
+  if (!TAB_NUMBERS || !cdp || syncing || syncBroken) return;
+  syncing = true;
+  lastSync = Date.now();
+  try {
+    const r = await syncTabNumbers(cdp.send, TAB_NUMBERS_EXT,
+      {allowColdLoad: Date.now() - connectedAt >= COLD_START_GRACE_MS});
+    if (r.changed) {
+      log(`tab-numbers (${r.reason}): removed ${r.removed.join(', ') || 'nothing'}` +
+        (r.loaded ? `; loaded ${TAB_NUMBERS_EXT} as ${r.loaded}` : ''));
+    }
+  } catch (e) {
+    syncBroken = true;
+    log(`tab-numbers: ${e.message} — not trying again until Chrome reconnects`);
+  } finally {
+    syncing = false;
+  }
+}
+
 let connecting = false;
 async function tick() {
-  if (cdp || connecting) return;
+  if (cdp) {
+    if (Date.now() - lastSync >= SYNC_MS) syncExtension();
+    return;
+  }
+  if (connecting) return;
   connecting = true;
   try {
     if (!(await chromePortOpen())) return;
@@ -187,6 +228,9 @@ async function tick() {
     log(`connected to Chrome on ${PORT}; downloads of session windows go to ${DIR}`);
     await cdp.send('Target.setDiscoverTargets', {discover: true});
     await armContexts();
+    connectedAt = Date.now();
+    syncBroken = false;
+    syncExtension();
   } catch (e) {
     log(`connect failed: ${e.message}`);
   } finally {
