@@ -19,8 +19,8 @@ session knows what was sent, where and when.
 
 **Operating system.** CREK itself is not tied to Linux and also runs on Windows. The limit is its
 dependency `chrome-shared` (installed automatically) — the browser in which CREK scans boards,
-fills forms and checks tabs — which runs only on Linux. Under WSL it should work, but this has not
-been tested. On Windows, `chmod 600` does not protect the config and the database file, and the
+fills forms and checks tabs — which runs only on Linux. It works under WSL (confirmed by a
+user in December 2026). On Windows, `chmod 600` does not protect the config and the database file, and the
 config check may warn about their permissions every time.
 
 ## What it does
@@ -69,7 +69,7 @@ config check may warn about their permissions every time.
 
 | What | Why | Needed |
 |---|---|---|
-| Linux — for `chrome-shared` | `chrome-shared` uses Linux-specific tools and does not support macOS or Windows; CREK's own scripts are not Linux-specific. Under WSL it should work, but this has not been tested | in practice always: scanning, forms and closed checks run in that browser |
+| Linux — for `chrome-shared` | `chrome-shared` uses Linux-specific tools and does not support macOS or Windows; CREK's own scripts are not Linux-specific. It works under WSL (confirmed by a user in December 2026) | in practice always: scanning, forms and closed checks run in that browser |
 | [Claude Code](https://code.claude.com) with your own account | runs the skills | always |
 | Node.js **>= 22.13** | the scripts (built-in `fetch`, `WebSocket`, `node:sqlite`) | always (>= 22 is enough without SQLite) |
 | `chrome-shared` plugin **>= 1.3.2** | the browser CREK reads boards and fills forms in (CDP port 9226, `[N]` tab numbers) | always — installed as a dependency |

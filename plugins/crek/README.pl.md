@@ -20,7 +20,7 @@ kolejna sesja wie, co, gdzie i kiedy zostało wysłane.
 **System operacyjny.** Sam CREK nie jest związany z Linuksem i działa też pod Windows.
 Ograniczeniem jest jego zależność `chrome-shared` (instalowana automatycznie) — przeglądarka,
 w której CREK przeszukuje portale, wypełnia formularze i sprawdza karty — działająca tylko pod
-Linuksem. Pod WSL powinno działać, ale nie zostało to sprawdzone. Pod Windows `chmod 600` nie
+Linuksem. Pod WSL działa (potwierdził to użytkownik w grudniu 2026). Pod Windows `chmod 600` nie
 chroni configu ani pliku bazy, a sprawdzenie configu może za każdym razem ostrzegać o ich
 uprawnieniach.
 
@@ -70,7 +70,7 @@ uprawnieniach.
 
 | Co | Po co | Kiedy |
 |---|---|---|
-| Linux — dla `chrome-shared` | `chrome-shared` korzysta z narzędzi linuksowych i nie obsługuje macOS ani Windows; własne skrypty CREK nie są związane z Linuksem. Pod WSL powinno działać, ale nie zostało to sprawdzone | w praktyce zawsze: skanowanie, formularze i sprawdzanie zamknięcia działają w tej przeglądarce |
+| Linux — dla `chrome-shared` | `chrome-shared` korzysta z narzędzi linuksowych i nie obsługuje macOS ani Windows; własne skrypty CREK nie są związane z Linuksem. Pod WSL działa (potwierdził to użytkownik w grudniu 2026) | w praktyce zawsze: skanowanie, formularze i sprawdzanie zamknięcia działają w tej przeglądarce |
 | [Claude Code](https://code.claude.com) z własnym kontem | uruchamia skille | zawsze |
 | Node.js **>= 22.13** | skrypty (wbudowane `fetch`, `WebSocket`, `node:sqlite`) | zawsze (bez SQLite wystarczy >= 22) |
 | plugin `chrome-shared` **>= 1.3.2** | przeglądarka, w której CREK czyta portale i wypełnia formularze (port CDP 9226, numery kart `[N]`) | zawsze — instaluje się jako zależność |

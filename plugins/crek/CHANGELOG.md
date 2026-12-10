@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Docs**: README (EN/PL, *Operating system* and the requirements table) — CREK with
+  `chrome-shared` works under WSL, confirmed by a user in December 2026; it no longer says
+  "should work, but has not been tested".
+
 ## 1.13.2 — 2026-11-22
 
 - **A posting that redirected is not copied** (`assets/crek-landing.mjs`, in the copy gate of
