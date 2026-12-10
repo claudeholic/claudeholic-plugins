@@ -28,7 +28,10 @@ Experimental: a taskbar icon of its own for each session window. Off by default.
 - **Config**: merging and checks are now generic for every setting (unknown fields reported at
   every level; the origin of each setting by its dotted path in `chrome-shared-config --json`).
   `chrome-shared-config` shows the window icon's state and why it would do nothing here.
-
+- **Docs**: the browser's profile is described as what it is — a profile of its own
+  (`~/.cache/chrome-devtools-mcp/chrome-shared-profile`), separate from the user's everyday Chrome,
+  with the logins made in it. The `shared` and `isolated` texts (README, skill, schema, anchor
+  page, code comments) no longer call it the user's profile or the user's logins.
 ## 1.8.2 — 2026-12-10
 
 Tab numbers in PDF tabs, and a browser that follows plugin updates.
@@ -117,10 +120,11 @@ solved properly, anchors are opt-in.
 - **`bin/chrome-shared-window`** (on `PATH`): `open [--shared|--isolated] [--new]`,
   `tab --anchor ID --url URL`, `tabs`, `close-tab --tab N`, `close [--keep N,M]`, `list [--all]`.
   Tabs open in the background, in the right window (through the tab-numbering extension in the
-  signed-in profile, through the browser context in an isolated window). A page that fails to load
+  chrome-shared profile, through the browser context in an isolated window). A page that fails to load
   is closed again. `close-tab` refuses tabs outside the window and the anchor.
-- **Modes** (1.8.1: both off by default, see above): `shared` — a window of its own in the shared, signed-in profile, not the
-  user's window; `isolated` — a browser context of its own, without the user's logins. Isolated
+- **Modes** (1.8.1: both off by default, see above): `shared` — a window of its own in the chrome-shared profile (its own, separate from
+  the user's everyday Chrome) with the logins made in it, not the shared main window; `isolated` —
+  a browser context of its own, without any logins, not even those of the chrome-shared profile. Isolated
   windows are an option now, no longer the default; a session can open one as an extra window
   (`open --new --isolated`) when logins would cross.
 - **`chrome-shared-default` skill rewritten**: first check whether you have an anchor; agents

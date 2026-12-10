@@ -434,7 +434,7 @@ the login-board agent's included:
 
 A scan works in two windows of CREK's own and in no other: **the scan's window** (boards without a
 login, in an isolated browser context of the scan's own — cookie consent clicked there does not go
-into the user's profile) and **the work window** (the boards behind the user's login, in the
+into the chrome-shared profile) and **the work window** (the boards behind the user's login, in the
 shared logged-in profile; the same window the application forms use, *Window* in the apply
 skill). Both open **behind the window the user is working in**, without taking the focus, and
 neither is the user's own window or the window of a batch the user is looking at (*The batch
@@ -478,7 +478,7 @@ enforces it.
    > own window. Open a tab only with `node "${CLAUDE_PLUGIN_ROOT}/assets/crek-window.mjs" scan
    > --name <crek-scan-…> --url <URL>` — it prints `[N] | url`; then `list_pages`, and the page
    > with that `[N]` (or, before it has loaded, that URL) is yours: pass its `pageId` to every
-   > browser call. Never `new_page` (it opens the user's profile, or a new window in front of the
+   > browser call. Never `new_page` (it opens a tab in the chrome-shared profile outside your window, or a new window in front of the
    > user), never another scan name, never `select_page` with `bringToFront`. One tab per board is
    > usually enough — move through the result pages and postings in it with `navigate_page`. Work
    > only on the tabs you opened; every other tab belongs to someone else. Close your tabs with
@@ -814,8 +814,8 @@ no cookie banners, no login walls. Before reporting the tab list:
 
 - **Cookie / consent banners** — dismiss them in this order: "reject" / "only necessary" /
   "Odrzuć" / "Tylko niezbędne" first; when there is no such button, "close" / X; "accept" only
-  when the banner offers nothing else (the shared profile is the user's — consent clicked there
-  is consent given in their name). A page with a banner covering half the screen is not "open".
+  when the banner offers nothing else (the chrome-shared profile is signed in to the user's accounts —
+  consent clicked there is consent given in their name). A page with a banner covering half the screen is not "open".
 - **Which window** — the whole batch opens together in one window of its own, the presentation
   window, in the shared profile where the user is signed in, tabs in the table's order
   (`assets/crek-batch-tabs.mjs`, *The batch window* in `../apply/references/reporting.md`) — so the

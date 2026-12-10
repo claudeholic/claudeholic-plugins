@@ -550,8 +550,8 @@ module `assets/crek-migrations.mjs`.
   and the like) are no longer the main session's part after the agents — that made a scan 20–30
   minutes longer. They go to **one** login-board agent, started in parallel with the other scan
   agents and the only one that touches LinkedIn and Indeed in the scan. It works in the shared
-  logged-in profile (no `isolatedContext`), opens its tabs with `background: true` in the user's
-  regular window (two windows in all: the scan's and that one), one posting at a time with pauses,
+  logged-in profile (no `isolatedContext`), opens its tabs with `background: true` in chrome-shared's
+  shared main window (two windows in all: the scan's and that one), one posting at a time with pauses,
   works only on its own `pageId`s and closes them, and may use the `linkedin-mcp` tools. A ready
   text for that agent's prompt is in the skill; the other agents' text now says another agent does
   the login boards.

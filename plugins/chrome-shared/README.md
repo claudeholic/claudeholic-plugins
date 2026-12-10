@@ -4,9 +4,9 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 
 ## Features
 
-- **Multi-session** — many Claude sessions on one Chrome, shared logged-in profile.
+- **Multi-session** — many Claude sessions on one Chrome, with a profile of its own (`~/.cache/chrome-devtools-mcp/chrome-shared-profile`, separate from your everyday Chrome) and the logins made in it, shared by all sessions.
 - **A window per session** — by default every session opens its pages in an `isolatedContext` window of its own, and logged-in sites as tabs in the shared main window (as before 1.8.0).
-- **Anchored session windows** (1.8.0, **off by default** since 1.8.1) — turned on in the config: each Claude session works in a window of its own, shared by all of its agents and marked by an *anchor* tab that says which session opened it. Signed-in (`shared`) or isolated, set per user or per project. See *Session windows* below.
+- **Anchored session windows** (1.8.0, **off by default** since 1.8.1) — turned on in the config: each Claude session works in a window of its own, shared by all of its agents and marked by an *anchor* tab that says which session opened it. In the chrome-shared profile with its logins (`shared`) or isolated (no logins at all), set per user or per project. See *Session windows* below.
 - **Window icon** (1.9.0, **experimental, off by default**) — turned on in the config: each session window gets a taskbar icon of its own (with or without anchors), the Chrome logo with a short text (from the session's name, the directory's name or the config). KDE Plasma on X11 only so far; elsewhere it does nothing. See *Window icon (experimental)* below.
 - **Lazy launch** — Chrome starts on the first browser-tool call, not at session start. Sessions that never touch the browser never start it.
 - **Numbered tabs** — a bundled extension prefixes every tab title (http, https, file) with `[N]`, giving the user and Claude a shared language for pointing at tabs. Numbers are stable across navigation and reload, and never reused after a tab is closed. PDF tabs and other pages that set the title after the extension (Chrome's PDF viewer does) get the number back from the extension's background, at most 5 times per tab in 10 s until the tab loads a new page. When the plugin is updated, the download keeper swaps the extension in the running browser for the new version's copy on the next Claude session start, without restarting Chrome and keeping the tab numbers.
@@ -18,7 +18,10 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 
 ## Session windows (1.8.0)
 
-All Claude sessions on the computer share one Chrome — which is also the user's browser.
+All Claude sessions on the computer share one Chrome, which the user can use too. It is not the
+user's everyday Chrome: it runs with a profile of its own (`~/.cache/chrome-devtools-mcp/chrome-shared-profile`,
+`CS_PROFILE`), and its logins are the ones made in this browser. The user's everyday Chrome
+profile (`~/.config/google-chrome`) is not used.
 
 **Off by default (since 1.8.1).** With `window.mode: "off"` — the default, also when there is no
 config — nothing below applies: every session (and its agents) opens pages with `new_page` in an
@@ -56,9 +59,9 @@ engine forgets its `isolatedContext` names; the anchor tab stays in Chrome).
 
 | Mode | Where | Logins | When |
 |---|---|---|---|
-| `off` (default) | no anchored windows: an `isolatedContext` window per session (`new_page`), logged-in sites in the shared main window | the user's only in the shared main window | as before 1.8.0 |
-| `shared` | an anchored window of its own in the shared, signed-in profile — not the user's window | the user's (LinkedIn, claude.ai, …) | sessions with several agents |
-| `isolated` | an anchored window in a browser context of its own (like incognito), created over CDP | none | testing a web app logged out or as another user; logins that would cross |
+| `off` (default) | no anchored windows: an `isolatedContext` window per session (`new_page`), logged-in sites in the shared main window | those made in the chrome-shared profile, only in the shared main window | as before 1.8.0 |
+| `shared` | an anchored window of its own in the chrome-shared profile (separate from your everyday Chrome) — not the shared main window | those made in the chrome-shared profile (LinkedIn, claude.ai, …) | sessions with several agents |
+| `isolated` | an anchored window in a browser context of its own (like incognito), created over CDP | none, not even those of the chrome-shared profile | testing a web app logged out or as another user; logins that would cross |
 
 The mode comes from the config (below) or a flag. With anchors on, a session can also open an
 extra window in the other anchored mode for one part of a task (`open --new --isolated` /
@@ -113,14 +116,14 @@ Since 1.8.0 the window mode is set in `chrome-shared.config.json` (format: `asse
 
 `version` is the format version, `chrome_shared_version` the plugin version the file was written for. Since 1.9.0 the format also has `experimental.window_icon` (see *Window icon (experimental)*). `window.mode`: `off` (default when no file sets it — no anchors), `shared` or `isolated`. The effective setting is built field by field: defaults, then the user file, then the project file, then a command-line flag (`chrome-shared-window open --shared` / `--isolated`). A file with errors is reported and not used (`open` stops with exit 2 unless a flag is given). `chrome-shared-config` shows the effective setting and checks both files; `chrome-shared-config init --user|--project [--mode shared|isolated]` creates one.
 
-Example: the user file keeps the default (`off`, everything works as before 1.8.0 — CREK included), a project whose sessions run several browser agents at once has a file with `"mode": "shared"`, and a web app's test project one with `"mode": "isolated"`, so its test sessions never see the user's accounts.
+Example: the user file keeps the default (`off`, everything works as before 1.8.0 — CREK included), a project whose sessions run several browser agents at once has a file with `"mode": "shared"`, and a web app's test project one with `"mode": "isolated"`, so its test sessions never see the logins of the chrome-shared profile.
 
 ## Window icon (experimental)
 
 Off by default; turned on in the config (user or project file, merged field by field like the rest). Meant for telling apart, in the taskbar, the windows of several Claude sessions that share the one browser. **Independent of anchored windows**: the icon's settings and `window.mode` do not depend on each other.
 
 - **Anchored windows** (`window.mode` `shared` / `isolated`) get the icon on `chrome-shared-window open`.
-- **Any window** gets it after the session's `new_page`: a `PostToolUse` hook (`hooks/window-icon`) finds the window of the new tab and gives it the session's icon (keyed by the anchor when the window has one, otherwise by Chrome's window id). In `window.mode` `off` logged-in pages go to the shared main window, so **that window shows the icon of the session that opened a tab there last** (and, as it is the user's own main window, the user sees that icon on it too).
+- **Any window** gets it after the session's `new_page`: a `PostToolUse` hook (`hooks/window-icon`) finds the window of the new tab and gives it the session's icon (keyed by the anchor when the window has one, otherwise by Chrome's window id). In `window.mode` `off` logged-in pages go to the shared main window, so **that window shows the icon of the session that opened a tab there last** (and, as the user works in that main window too, the user sees that icon on it as well).
 - **Cost of the hook**: with the module off (the default), a config with errors or an unsupported desktop it only reads the two config files and exits (about 30 ms, like the subagent hook) and never talks to the browser. On: the first tab in a window about 2 s (drawing, `kbuildsycoca`, finding the window), every further `new_page` in the same window about 0.1 s (one `xprop` while the window still carries its icon).
 
 ```json

@@ -19,7 +19,7 @@
  *     id. Opened with Target.createTarget {newWindow: true, focus: false}: it appears behind the
  *     window the user works in.
  *   - A SCAN window — one per scan, in an isolated browser context of its own (cookie consent
- *     clicked on a board does not go into the user's profile). Its first tab is
+ *     clicked on a board does not go into the chrome-shared profile). Its first tab is
  *     assets/crek-anchor.html?scan=<name>, the same way in the background (focus: false); later
  *     tabs are created in that context in the background, so they join that window.
  *
@@ -239,7 +239,7 @@ export async function closeScan(d, name) {
   const all = await d.targets();
   const anchor = all.find((t) => isScanAnchor(t, name));
   if (!anchor) return { closed: 0, anchor: false };
-  // Only a context of its own: never the user's profile, whatever the anchor's URL says.
+  // Only a context of its own: never the chrome-shared profile's default context, whatever the anchor's URL says.
   if (!anchor.context_id || !(await d.isolatedContexts()).includes(anchor.context_id)) {
     throw new Error(`the anchor of scan ${name} is not in an isolated context — close its tabs by hand`);
   }

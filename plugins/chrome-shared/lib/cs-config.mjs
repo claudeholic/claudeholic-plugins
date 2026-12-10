@@ -16,7 +16,8 @@
  *
  * Defaults when no file sets a field: window.mode = "off" — no anchored windows; the browser is
  * used as before 1.8.0 (1.8.1: anchors are opt-in). "shared" — one anchored window per session in
- * the shared, signed-in profile; "isolated" — the same in a browser context of its own.
+ * the chrome-shared profile (its own, not the user's everyday Chrome) with the logins made in it;
+ * "isolated" — the same in a browser context of its own, without any logins.
  *
  * experimental.window_icon (1.9.0, EXPERIMENTAL, off by default): a taskbar icon of its own for each
  * anchored window — the Chrome logo with a short text (from the session's name, the directory's

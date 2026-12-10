@@ -16,12 +16,13 @@
  * it the same way).
  *
  * Modes:
- *   - shared   — the window is in the shared, signed-in profile (the user's logins), but it is
- *                not the user's window: a new window opened behind the user's (focus: false).
+ *   - shared   — the window is in the chrome-shared profile (its own, separate from the user's
+ *                everyday Chrome) with the logins made in it, but it is not the shared main
+ *                window: a new window opened behind the user's (focus: false).
  *                Tabs go into it through the plugin's tab-numbering extension
  *                (chrome.tabs.create({windowId})), because CDP Target.createTarget has no window
  *                parameter and Chrome would put the tab into the window the user used last.
- *   - isolated — the window is a browser context of its own (fresh cookie jar, no logins), created
+ *   - isolated — the window is a browser context of its own (fresh cookie jar, no logins, not even the chrome-shared profile's), created
  *                over CDP with disposeOnDetach: false; tabs created in that context join it.
  *                Contexts are never disposed (with their window closing it brought Chrome down,
  *                see crek-window.mjs): an emptied context goes with the next browser restart.

@@ -217,9 +217,9 @@ W chrome-shared CREK trzyma swoją pracę z dala od Ciebie, w trzech rodzajach o
 
 | Okno | Co w nim jest | Profil |
 |---|---|---|
-| **Prezentacji** | partia ofert, którą przeglądasz, oferty otwarte na prośbę — nic więcej; żaden agent niczego tam nie otwiera, nie zamyka ani nie przełącza | współdzielony, zalogowany |
-| **Robocze** (jedno) | każdy formularz zgłoszenia, z logowaniem i bez, portale z logowaniem w czasie skanu, podglądy CV, krótkie karty skryptów; agenci pracujący równolegle dokładają tu karty, żaden nie otwiera własnego okna; formularz zostawiony Tobie do dokończenia zostaje tutaj, z numerem karty | współdzielony, zalogowany |
-| **Skanu** (jedno na skan) | portale bez logowania w czasie skanu; zamykane na koniec skanu | osobny, izolowany kontekst (zgody na cookies klikane tam nie trafiają do Twojego profilu) |
+| **Prezentacji** | partia ofert, którą przeglądasz, oferty otwarte na prośbę — nic więcej; żaden agent niczego tam nie otwiera, nie zamyka ani nie przełącza | własny profil chrome-shared (nie Twój codzienny Chrome), zalogowany |
+| **Robocze** (jedno) | każdy formularz zgłoszenia, z logowaniem i bez, portale z logowaniem w czasie skanu, podglądy CV, krótkie karty skryptów; agenci pracujący równolegle dokładają tu karty, żaden nie otwiera własnego okna; formularz zostawiony Tobie do dokończenia zostaje tutaj, z numerem karty | własny profil chrome-shared (nie Twój codzienny Chrome), zalogowany |
+| **Skanu** (jedno na skan) | portale bez logowania w czasie skanu; zamykane na koniec skanu | osobny, izolowany kontekst (zgody na cookies klikane tam nie trafiają do profilu chrome-shared) |
 
 Okno robocze i okno skanu otwierają się **pod oknem, w którym pracujesz**, i nie zabierają
 fokusu; karty otwierają się w nich w tle. Pierwsza karta okna roboczego („CREK work window”)

@@ -217,9 +217,9 @@ In chrome-shared CREK keeps its work out of your way, in three kinds of windows:
 
 | Window | What is in it | Profile |
 |---|---|---|
-| **Presentation** | the batch of postings you are looking at, postings opened on request — nothing else; no agent opens, closes or navigates anything there | shared, signed in |
-| **Work** (one) | every application form, with a login or without, the boards behind your login during a scan, CV previews, the scripts' own short-lived tabs; agents working in parallel add tabs here, none opens a window of its own; a form left for you to finish stays here with its tab number | shared, signed in |
-| **Scan** (one per scan) | the boards without a login while a scan runs; closed at the end of the scan | an isolated context of its own (cookie consent clicked there does not go into your profile) |
+| **Presentation** | the batch of postings you are looking at, postings opened on request — nothing else; no agent opens, closes or navigates anything there | chrome-shared's own profile (not your everyday Chrome), signed in |
+| **Work** (one) | every application form, with a login or without, the boards behind your login during a scan, CV previews, the scripts' own short-lived tabs; agents working in parallel add tabs here, none opens a window of its own; a form left for you to finish stays here with its tab number | chrome-shared's own profile (not your everyday Chrome), signed in |
+| **Scan** (one per scan) | the boards without a login while a scan runs; closed at the end of the scan | an isolated context of its own (cookie consent clicked there does not go into the chrome-shared profile) |
 
 The work and scan windows open **behind the window you are working in** and never take the
 focus; tabs open in them in the background. The work window's first tab ("CREK work window") and

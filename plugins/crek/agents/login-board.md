@@ -1,6 +1,6 @@
 ---
 name: login-board
-description: "CREK job-scan login-board agent: the one agent of a scan that browses the boards behind the user's login (LinkedIn, Indeed and the like) in the shared, signed-in profile, like one person at one browser, and reports the postings with the scan counts. Started by the crek:job-scan skill, with the scan's rules in its prompt."
+description: "CREK job-scan login-board agent: the one agent of a scan that browses the boards behind the user's login (LinkedIn, Indeed and the like) in chrome-shared's own signed-in profile (not the user's everyday Chrome), like one person at one browser, and reports the postings with the scan counts. Started by the crek:job-scan skill, with the scan's rules in its prompt."
 model: sonnet
 disallowedTools: Agent
 ---
