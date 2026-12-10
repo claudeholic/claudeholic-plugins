@@ -107,6 +107,41 @@
               "description": "The text for source \"text\": 1–3 lines, each up to 10 characters, e.g. [\"CREK\"]."
             }
           }
+        },
+        "window_desktop": {
+          "type": "object",
+          "description": "EXPERIMENTAL (1.9.0): move each session window to one virtual desktop (workspace) when it opens, independent of window.mode and of window_icon: an anchored window on `chrome-shared-window open` (only when that opens it), any other window after the session's new_page opened it as a new window (PostToolUse hook; a tab added to a window that was already open — e.g. the shared main window — does not move that window). A window is moved once, when it opens: moved back by hand, it stays. Works where the window manager lets another program move a window the standard X11 way (EWMH _NET_WM_DESKTOP) and xdotool or wmctrl is installed: tested on KDE Plasma 5.27 on X11; by the standard also GNOME, XFCE and other X11 desktops, and (Chrome of chrome-shared runs as an X11 window) KDE Plasma and GNOME on Wayland — not tested. Not on Sway or Hyprland (no EWMH desktops for X11 windows), Windows (a program may move only its own windows between virtual desktops) or macOS (no public interface for Spaces): there, one warning line and nothing else.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Turn the module on."
+            },
+            "desktop": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                }
+              ],
+              "description": "The desktop: a number (1 = the first desktop, counted as the desktop's own switcher counts them; the X11 property counts from 0, the plugin converts) or a name as the desktop shows it (KDE: System Settings > Virtual Desktops; matched without regard to case). A number in quotes is a name: \"15\" matches a desktop named \"15\", not the 15th. Required when enabled."
+            },
+            "if_missing": {
+              "enum": [
+                "stay",
+                "last"
+              ],
+              "default": "stay",
+              "description": "When the desktop is not there (a number above the count, a name no desktop has): stay — leave the window where it opened (one warning); last — move it to the last desktop (on GNOME with dynamic workspaces: the empty one at the end, so the window gets a workspace of its own). Desktops are never created or removed."
+            }
+          }
         }
       }
     }

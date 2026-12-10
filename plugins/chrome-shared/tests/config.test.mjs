@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   checkConfig, loadConfig, findProjectConfig, compareVersions, newConfig, pluginVersion, ensureUserConfig, anchorsEnabled,
-  PROJECT_FILE, SCHEMA_PATH, MODES, DEFAULTS, ICON_SOURCES, SETTING_PATHS,
+  PROJECT_FILE, SCHEMA_PATH, MODES, DEFAULTS, ICON_SOURCES, SETTING_PATHS, DESKTOP_IF_MISSING, DESKTOP_LIMITS,
 } from '../lib/cs-config.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/chrome-shared-config', import.meta.url));
@@ -367,4 +367,52 @@ test('experimental.window_icon merges leaf by leaf: user file, then project file
     // The defaults are not changed by a load.
     assert.equal(DEFAULTS.experimental.window_icon.enabled, false);
   } finally { sb.done(); }
+});
+
+const desk = (o) => ({ version: 1, chrome_shared_version: '1.9.0', experimental: { window_desktop: o } });
+
+test('experimental.window_desktop: off by default; a number or a name; bad values are errors', () => {
+  assert.deepEqual(DEFAULTS.experimental.window_desktop, { enabled: false, desktop: null, if_missing: 'stay' });
+  for (const good of [{ enabled: true, desktop: 15 }, { enabled: true, desktop: 'Pulpit 15', if_missing: 'last' }, { desktop: 1 }, { desktop: 100 }, { desktop: 'Ąę' }]) {
+    assert.deepEqual(checkConfig(desk(good), { plugin: '1.9.0' }), { errors: [], warnings: [], notes: [] }, JSON.stringify(good));
+  }
+  const bad = (o) => checkConfig(desk(o)).errors.join(' | ');
+  assert.match(bad({ enabled: 1 }), /window_desktop.enabled is 1 — expected true or false/);
+  for (const v of [0, 101, 2.5, -1, '', '   ', null, true, [15]]) {
+    assert.match(bad({ desktop: v }), /desktop is .* — expected a desktop number 1–100 \(1 = the first\) or a desktop name/, JSON.stringify(v));
+  }
+  assert.match(bad({ desktop: 'x'.repeat(61) }), /desktop name/);
+  assert.match(bad({ if_missing: 'create' }), /if_missing is "create" — expected one of "stay", "last"/);
+  assert.match(checkConfig(desk({ screen: 2 })).warnings.join(), /experimental.window_desktop.screen is not a field/);
+  assert.match(checkConfig(desk({ enabled: true })).notes.join(), /sets no experimental.window_desktop.desktop/);
+});
+
+test('experimental.window_desktop merges leaf by leaf, independent of window.mode and window_icon', () => {
+  const sb = sandbox();
+  try {
+    const { env, home, proj } = sb;
+    writeFileSync(env.CS_USER_CONFIG, JSON.stringify({ ...desk({ enabled: true, desktop: 15 }), window: { mode: 'off' } }));
+    let c = loadConfig({ cwd: proj, env, home, plugin: '1.9.0' });
+    assert.deepEqual(c.settings.experimental.window_desktop, { enabled: true, desktop: 15, if_missing: 'stay' });
+    assert.equal(c.settings.experimental.window_icon.enabled, false);
+    assert.equal(c.settings.window.mode, 'off');
+    assert.deepEqual([c.origin['experimental.window_desktop.desktop'], c.origin['experimental.window_desktop.if_missing']], ['user', 'default']);
+    // The project changes only the desktop (a name, trimmed): enabled stays from the user file.
+    writeFileSync(join(home, 'proj', PROJECT_FILE), JSON.stringify(desk({ desktop: ' Gry ' })));
+    c = loadConfig({ cwd: proj, env, home, plugin: '1.9.0' });
+    assert.deepEqual(c.settings.experimental.window_desktop, { enabled: true, desktop: 'Gry', if_missing: 'stay' });
+    assert.equal(c.origin['experimental.window_desktop.desktop'], 'project');
+    // A project that turns it off for itself.
+    writeFileSync(join(home, 'proj', PROJECT_FILE), JSON.stringify(desk({ enabled: false })));
+    assert.equal(loadConfig({ cwd: proj, env, home, plugin: '1.9.0' }).settings.experimental.window_desktop.enabled, false);
+    assert.equal(DEFAULTS.experimental.window_desktop.enabled, false);
+  } finally { sb.done(); }
+});
+
+test('the schema describes window_desktop as the checks do', () => {
+  const s = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
+  const d = s.properties.experimental.properties.window_desktop.properties;
+  assert.deepEqual(d.if_missing.enum, DESKTOP_IF_MISSING);
+  assert.deepEqual(d.desktop.oneOf.map((o) => o.type), ['integer', 'string']);
+  assert.deepEqual([d.desktop.oneOf[0].minimum, d.desktop.oneOf[0].maximum, d.desktop.oneOf[1].maxLength], [...DESKTOP_LIMITS.number, DESKTOP_LIMITS.name_chars]);
 });

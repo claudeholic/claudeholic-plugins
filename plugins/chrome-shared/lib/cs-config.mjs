@@ -24,6 +24,11 @@
  * name or the config); see lib/cs-window-icon.mjs. Its fields merge leaf by leaf like the rest
  * (experimental.window_icon.text, a list of lines, counts as one value).
  *
+ * experimental.window_desktop (1.9.0, EXPERIMENTAL, off by default): a session window is moved to
+ * one virtual desktop (workspace) when it opens — by its number (1 = the first, as the desktop's
+ * own switcher counts) or by its name; see lib/cs-window-desktop.mjs. Independent of window.mode
+ * and of window_icon; merges leaf by leaf the same way.
+ *
  * When there is no config at all (neither file), the commands that read it (chrome-shared-window
  * open, chrome-shared-config) first write the USER file with the defaults and the plugin's version
  * (ensureUserConfig), so that the user has a file to look at and edit. The project file is never
@@ -45,6 +50,10 @@ export const ANCHOR_MODES = ['shared', 'isolated'];
 // Experimental window icon (1.9.0, off by default): where the text on the icon comes from.
 export const ICON_SOURCES = ['session_name', 'directory', 'text'];
 export const ICON_LIMITS = Object.freeze({ words: [1, 3], max_chars: [1, 30], lines: 3, line_chars: 10 });
+// Experimental window desktop (1.9.0, off by default): a desktop number (1 = the first) or a name.
+export const DESKTOP_LIMITS = Object.freeze({ number: [1, 100], name_chars: 60 });
+// What to do when the desktop asked for is not there: leave the window where it opened, or use the last desktop.
+export const DESKTOP_IF_MISSING = ['stay', 'last'];
 export const DEFAULTS = Object.freeze({
   window: Object.freeze({ mode: 'off' }),
   experimental: Object.freeze({
@@ -54,6 +63,11 @@ export const DEFAULTS = Object.freeze({
       session_name: Object.freeze({ words: 1, max_chars: 5 }),
       directory: Object.freeze({ max_chars: 10 }),
       text: null,
+    }),
+    window_desktop: Object.freeze({
+      enabled: false,
+      desktop: null,
+      if_missing: 'stay',
     }),
   }),
 });
@@ -80,14 +94,22 @@ const LEAVES = {
     if (!Array.isArray(v) || v.length < 1 || v.length > ICON_LIMITS.lines) return what;
     return v.every((l) => typeof l === 'string' && l.trim() && charCount(l.trim()) <= ICON_LIMITS.line_chars) ? null : what;
   },
+  'experimental.window_desktop.enabled': (v) => (typeof v === 'boolean' ? null : 'expected true or false'),
+  'experimental.window_desktop.desktop': (v) => {
+    if (isInt(v, DESKTOP_LIMITS.number)) return null;
+    if (typeof v === 'string' && v.trim() && charCount(v.trim()) <= DESKTOP_LIMITS.name_chars) return null;
+    return `expected a desktop number ${DESKTOP_LIMITS.number.join('–')} (1 = the first) or a desktop name (a string of 1–${DESKTOP_LIMITS.name_chars} characters)`;
+  },
+  'experimental.window_desktop.if_missing': (v) => (DESKTOP_IF_MISSING.includes(v) ? null : `expected one of ${DESKTOP_IF_MISSING.map((m) => `"${m}"`).join(', ')}`),
 };
 const OBJECTS = {
   '': ['$schema', 'version', 'chrome_shared_version', 'window', 'experimental'],
   window: ['mode'],
-  experimental: ['window_icon'],
+  experimental: ['window_icon', 'window_desktop'],
   'experimental.window_icon': ['enabled', 'source', 'session_name', 'directory', 'text'],
   'experimental.window_icon.session_name': ['words', 'max_chars'],
   'experimental.window_icon.directory': ['max_chars'],
+  'experimental.window_desktop': ['enabled', 'desktop', 'if_missing'],
 };
 export const SETTING_PATHS = Object.keys(LEAVES);
 
@@ -195,6 +217,10 @@ export function checkConfig(cfg, { plugin = null } = {}) {
   if (icon && icon.source === 'text' && icon.text === undefined) {
     notes.push('experimental.window_icon.source is "text" but this file sets no experimental.window_icon.text — it must come from the other file');
   }
+  const desk = getPath(cfg, 'experimental.window_desktop');
+  if (desk && desk.enabled === true && desk.desktop === undefined) {
+    notes.push('experimental.window_desktop.enabled is true but this file sets no experimental.window_desktop.desktop — it must come from the other file');
+  }
   return { errors, warnings, notes };
 }
 
@@ -213,7 +239,7 @@ function readFile(level, path, plugin) {
 
 /**
  * The effective configuration and where each value came from.
- * Returns {settings: {window: {mode}, experimental: {window_icon: {...}}},
+ * Returns {settings: {window: {mode}, experimental: {window_icon: {...}, window_desktop: {...}}},
  *          origin: {'<dotted path>': 'default'|'user'|'project'|'flag'} for every setting,
  *          sources: [user, project], errors: [...]} — errors from either file (the files are not
  * used at all while they have errors: a broken file is reported, not half-applied).
@@ -233,7 +259,7 @@ export function loadConfig({ cwd = process.cwd(), sessionCwd = null, env = proce
     if (src.errors.length) { errors.push(...src.errors.map((e) => `${src.level} config ${src.path}: ${e}`)); continue; }
     for (const p of SETTING_PATHS) {
       const v = getPath(src.data, p);
-      if (v !== undefined) { setPath(settings, p, Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x.trim() : x)) : v); origin[p] = src.level; }
+      if (v !== undefined) { setPath(settings, p, Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x.trim() : x)) : typeof v === 'string' ? v.trim() : v); origin[p] = src.level; }
     }
   }
   if (flags.mode) { settings.window.mode = flags.mode; origin['window.mode'] = 'flag'; }
