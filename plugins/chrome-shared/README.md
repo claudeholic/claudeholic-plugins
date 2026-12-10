@@ -7,6 +7,7 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 - **Multi-session** — many Claude sessions on one Chrome, shared logged-in profile.
 - **A window per session** — by default every session opens its pages in an `isolatedContext` window of its own, and logged-in sites as tabs in the shared main window (as before 1.8.0).
 - **Anchored session windows** (1.8.0, **off by default** since 1.8.1) — turned on in the config: each Claude session works in a window of its own, shared by all of its agents and marked by an *anchor* tab that says which session opened it. Signed-in (`shared`) or isolated, set per user or per project. See *Session windows* below.
+- **Window icon** (1.9.0, **experimental, off by default**) — turned on in the config: each anchored session window gets a taskbar icon of its own, the Chrome logo with a short text (from the session's name, the directory's name or the config). KDE Plasma on X11 only so far; elsewhere it does nothing. See *Window icon (experimental)* below.
 - **Lazy launch** — Chrome starts on the first browser-tool call, not at session start. Sessions that never touch the browser never start it.
 - **Numbered tabs** — a bundled extension prefixes every tab title (http, https, file) with `[N]`, giving the user and Claude a shared language for pointing at tabs. Numbers are stable across navigation and reload, and never reused after a tab is closed. PDF tabs and other pages that set the title after the extension (Chrome's PDF viewer does) get the number back from the extension's background, at most 5 times per tab in 10 s until the tab loads a new page. When the plugin is updated, the download keeper swaps the extension in the running browser for the new version's copy on the next Claude session start, without restarting Chrome and keeping the tab numbers.
 - **MCP multiplexer** — one shared `chrome-devtools-mcp` engine for all sessions, lightweight stubs per session (~46 MB instead of ~140 MB), routing through a Unix socket and a mux daemon.
@@ -83,11 +84,14 @@ a file, and takes about 20 ms.
 | `CS_CHROME_PORT` | `9226` | Chrome CDP port |
 | `CS_ENGINE_IDLE_MS` | `7200000` | Engine idle shutdown threshold (ms); `0` = never |
 | `CS_TAB_NUMBERS` | `1` | Set to `0` to disable tab numbering (the proxy's load and the keeper's switch to a new version) |
-| `CS_CLEANUP` | `1` | Set to `0` to stop the download keeper from ending orphaned session stubs and replacing an older idle mux server and lazy proxy |
+| `CS_CLEANUP` | `1` | Set to `0` to stop the download keeper from ending orphaned session stubs, replacing an older idle mux server and lazy proxy, and removing leftover window-icon files |
 | `CS_UPDATE_INTERVAL` | `21600` | Engine update check interval (seconds) |
 | `CS_DOWNLOAD_DIR` | `<XDG download dir>/chrome-shared` | Where isolated windows save downloads (download keeper) |
 | `CS_USER_CONFIG` | `~/.claude/chrome-shared.config.json` | Path of the user config file |
 | `CS_STATE_DIR` | `$XDG_RUNTIME_DIR/chrome-shared` | Lock directory of `chrome-shared-window` (opening a window) |
+| `CS_WINDOW_ICON_LOGO` | the user's Chrome logo | Window icon (experimental): the PNG under the text; `none` for a plain disc |
+| `CS_WINDOW_ICON_DIR` | `~/.cache/chrome-shared/window-icons` | Window icon: where the PNGs go |
+| `CS_APPLICATIONS_DIR` | `~/.local/share/applications` | Window icon: where the hidden `.desktop` entries go |
 
 ### Config files
 
@@ -107,9 +111,56 @@ Since 1.8.0 the window mode is set in `chrome-shared.config.json` (format: `asse
 }
 ```
 
-`version` is the format version, `chrome_shared_version` the plugin version the file was written for. `window.mode`: `off` (default when no file sets it — no anchors), `shared` or `isolated`. The effective setting is built field by field: defaults, then the user file, then the project file, then a command-line flag (`chrome-shared-window open --shared` / `--isolated`). A file with errors is reported and not used (`open` stops with exit 2 unless a flag is given). `chrome-shared-config` shows the effective setting and checks both files; `chrome-shared-config init --user|--project [--mode shared|isolated]` creates one.
+`version` is the format version, `chrome_shared_version` the plugin version the file was written for. Since 1.9.0 the format also has `experimental.window_icon` (see *Window icon (experimental)*). `window.mode`: `off` (default when no file sets it — no anchors), `shared` or `isolated`. The effective setting is built field by field: defaults, then the user file, then the project file, then a command-line flag (`chrome-shared-window open --shared` / `--isolated`). A file with errors is reported and not used (`open` stops with exit 2 unless a flag is given). `chrome-shared-config` shows the effective setting and checks both files; `chrome-shared-config init --user|--project [--mode shared|isolated]` creates one.
 
 Example: the user file keeps the default (`off`, everything works as before 1.8.0 — CREK included), a project whose sessions run several browser agents at once has a file with `"mode": "shared"`, and a web app's test project one with `"mode": "isolated"`, so its test sessions never see the user's accounts.
+
+## Window icon (experimental)
+
+Off by default; turned on in the config (user or project file, merged field by field like the rest). Meant for telling apart, in the taskbar, the windows of several Claude sessions that share the one browser. It needs anchored windows (`window.mode` `shared` or `isolated`): in mode `off` a session's window has no anchor that says whose it is, so there is nothing to give an icon to (`open` prints a warning).
+
+```json
+{
+  "version": 1,
+  "chrome_shared_version": "1.9.0",
+  "window": { "mode": "shared" },
+  "experimental": {
+    "window_icon": {
+      "enabled": true,
+      "source": "session_name",
+      "session_name": { "words": 1, "max_chars": 6 }
+    }
+  }
+}
+```
+
+| Field (`experimental.window_icon.…`) | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | turn the module on |
+| `source` | `session_name` | where the text comes from: `session_name`, `directory` or `text` |
+| `session_name.words` | `1` | how many first words of the session's name (1–3); a word is a run of characters with a letter or digit, so `-` is not one; each word goes on a line of its own |
+| `session_name.max_chars` | `5` | at most this many characters of those words (1–30). `"CREK - Rekrutacje automatyczne v2"` with 1 word and 6 characters gives `CREK`. A session without a name uses the directory |
+| `directory.max_chars` | `10` | at most this many characters of the working directory's name (1–30) |
+| `text` | — | for `source: "text"`: 1–3 lines of up to 10 characters, e.g. `["CREK"]` or `["Gry", "3D", "modele"]` |
+
+What it does on `chrome-shared-window open`: draws a 256×256 PNG (white text, black outline, font size fitted automatically: as large as fits a 97 % × 94 % box with the outline counted in; one size for all lines, then shorter lines grow up to 1.25×), writes a hidden `.desktop` entry with that icon and points the window at it (X11 property `_KDE_NET_WM_DESKTOP_FILE`), so Plasma's panel shows the icon and treats the window as an application of its own (its own group). The text is fixed when the window is opened (a later `/rename` changes it on the next `open`).
+
+- **The Chrome logo is not part of the plugin.** It is read, when the icon is drawn, from the user's own Chrome installation (`/opt/google/chrome/product_logo_256.png`, then the `hicolor` icon theme); `CS_WINDOW_ICON_LOGO` points at another PNG, `none` draws a plain dark disc, which is also used when no logo is found.
+- **Drawing** happens in the shared Chrome itself (an `OffscreenCanvas` in the window's anchor tab) with the system's bold sans-serif font: no image library needed.
+- **Files**: `~/.cache/chrome-shared/window-icons/chrome-shared-window-<port>-<anchor>.png` (`CS_WINDOW_ICON_DIR`) and `~/.local/share/applications/chrome-shared-window-<port>-<anchor>.desktop` (`CS_APPLICATIONS_DIR`). `chrome-shared-window close` removes them; leftovers (a window closed by hand, a browser restart, a session that died) are removed by the next `open` and, within a minute, by the download keeper (files of anchors no longer open in the browser, older than 2 minutes; `CS_CLEANUP=0` turns that off).
+- `chrome-shared-config` shows whether the icon is on and, if it would do nothing here, why.
+
+**Where it works (EXPERIMENTAL detection).** The module checks: Linux, not a Wayland session (`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`), an X11 `DISPLAY`, `KDE` in `XDG_CURRENT_DESKTOP`, `xprop` and `kbuildsycoca6` or `kbuildsycoca5` on `PATH`. Anything else: one line `experimental.window_icon is on, but not supported here — <why>; nothing done`, the window opens as usual. The table is what is known today (test = checked on Plasma 5.27/X11, Chrome 152):
+
+| System / desktop | Icon per window | How / why not | Source |
+|---|---|---|---|
+| KDE Plasma 5 on X11 | **yes** (this module) | own `.desktop` per window via `_KDE_NET_WM_DESKTOP_FILE`; an icon on the window itself (`_NET_WM_ICON`) loses against `google-chrome.desktop` | test |
+| KDE Plasma 6 on X11 | probably | same panel library; `kbuildsycoca6` | not confirmed |
+| KDE Plasma / GNOME / others on Wayland | no | only the app itself can set its windows' identity or icon (`xdg-toplevel-icon-v1`, KWin 6.7, would have to be done by Chrome) | https://wayland.app/protocols/xdg-toplevel-icon-v1 |
+| GNOME on X11 | not implemented | GNOME matches a window to an app by `WM_CLASS` first, so a per-window hint like KDE's does not help | https://github.com/GNOME/gnome-shell/blob/main/src/shell-window-tracker.c |
+| XFCE on X11 | not implemented | the window list probably shows `_NET_WM_ICON` | not confirmed |
+| Windows | not implemented | documented per-window AppUserModelID and relaunch icon; not tried on Chrome's windows | https://learn.microsoft.com/en-us/windows/win32/shell/appids |
+| macOS | no | the Dock has one icon per application; only the app changes it | https://developer.apple.com/documentation/appkit/nsdocktile |
 
 ## Commands
 
@@ -123,7 +174,7 @@ On `PATH` in Claude Code sessions (the plugin's `bin/`):
 | `chrome-shared-window close-tab --anchor ID --tab N` | close tabs of that window (refuses others and the anchor) |
 | `chrome-shared-window close --anchor ID [--keep N,M]` | close the window, the anchor last (it stays when tabs are kept) |
 | `chrome-shared-window list [--all]` | the anchored windows of this session (`--all`: of every session) |
-| `chrome-shared-config [init …]` | show the effective mode (`anchored session windows: ON/OFF`) and check the config, or create a config file |
+| `chrome-shared-config [init …]` | show the effective mode (`anchored session windows: ON/OFF`, the experimental window icon) and check the config, or create a config file |
 | `chrome-shared-download --tab N --dir DIR` | downloads of one window into a chosen directory |
 
 `chrome-shared-window` exit codes: 0 done; 1 no browser or a browser error; 2 usage or config error; 3 no window with that anchor is open (closed, or the browser restarted — ask the session for a new anchor); 4 a tab was not in the window (nothing done to it). Every command takes `--json`.

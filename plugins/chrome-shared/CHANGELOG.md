@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.9.0 — 2026-12-10
+
+Experimental: a taskbar icon of its own for each anchored session window. Off by default.
+
+- **`experimental.window_icon`** in the config (user and project file, merged field by field):
+  `enabled` (default `false`), `source` — `session_name` (the first `session_name.words` words of
+  the session's name, at most `session_name.max_chars` characters; defaults 1 and 5; a session
+  without a name uses the directory), `directory` (the working directory's name, at most
+  `directory.max_chars`, default 10) or `text` (1–3 lines of up to 10 characters).
+  `"CREK - Rekrutacje automatyczne v2"` with 1 word and 6 characters gives `CREK`.
+- **`chrome-shared-window open`** draws the icon (the Chrome logo with the text in white with a
+  black outline, font size fitted automatically) and gives it to the anchored window (`shared` or
+  `isolated` mode) through a hidden `.desktop` entry and the window's `_KDE_NET_WM_DESKTOP_FILE`
+  property, so the panel shows that icon for that window only. KDE Plasma on X11 only (tested on
+  Plasma 5.27); anywhere else, and in window mode `off`, one warning line and nothing else.
+- **The Chrome logo is not shipped**: it is read from the user's own Chrome installation when the
+  icon is drawn (`CS_WINDOW_ICON_LOGO` overrides; `none`, or no logo found: a plain dark disc).
+  The shared Chrome draws the PNG itself (`OffscreenCanvas` in the anchor tab).
+- **Cleanup**: `chrome-shared-window close` removes the window's icon files; leftovers are removed
+  by the next `open` and by the download keeper's minute cleanup (`CS_CLEANUP=0` turns it off).
+- **Config**: merging and checks are now generic for every setting (unknown fields reported at
+  every level; the origin of each setting by its dotted path in `chrome-shared-config --json`).
+  `chrome-shared-config` shows the window icon's state and why it would do nothing here.
+
 ## 1.8.2 — 2026-12-10
 
 Tab numbers in PDF tabs, and a browser that follows plugin updates.
