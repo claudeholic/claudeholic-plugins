@@ -89,7 +89,8 @@ if (icon.enabled) {
     : icon.source === 'directory' ? `the directory's name, at most ${icon.directory.max_chars} characters`
       : `the session's name: ${icon.session_name.words} word(s), at most ${icon.session_name.max_chars} characters`;
   console.log(`window icon (EXPERIMENTAL): ON — ${what} (from the ${c.origin['experimental.window_icon.enabled']} file)`);
-  if (!anchorsEnabled(c.settings)) console.log('  WARNING  it works only for anchored windows: set window.mode to "shared" or "isolated"');
+  console.log(anchorsEnabled(c.settings) ? '  anchored windows get it on chrome-shared-window open; other windows after new_page (hook)'
+    : '  every session window gets it after new_page (PostToolUse hook); a shared main window shows the last session\'s icon');
   const sup = windowIconSupport();
   if (!sup.supported) console.log(`  WARNING  not supported here — ${sup.reason}; open will do nothing about it`);
   if (icon.source === 'text' && !icon.text) console.log('  WARNING  source "text" without experimental.window_icon.text — no icon');

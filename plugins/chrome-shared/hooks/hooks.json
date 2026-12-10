@@ -1,5 +1,5 @@
 {
-  "description": "chrome-shared: tells every subagent at its start that it is a subagent, so that it asks its session for a window anchor instead of opening a browser window itself. Context only — it blocks nothing.",
+  "description": "chrome-shared: (1) tells every subagent at its start that it is a subagent, so that it asks its session for a window anchor instead of opening a browser window itself \u2014 context only, it blocks nothing; (2) EXPERIMENTAL, only with experimental.window_icon.enabled: after new_page, gives the page's window the session's taskbar icon (KDE on X11). Off, it only reads the config and exits.",
   "hooks": {
     "SubagentStart": [
       {
@@ -8,6 +8,18 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/subagent-context",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__plugin_chrome-shared_browser__new_page",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/window-icon",
+            "timeout": 30
           }
         ]
       }

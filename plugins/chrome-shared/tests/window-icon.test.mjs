@@ -3,14 +3,18 @@
 // finding the X11 window, sweeping leftovers, and applying it with fakes (no X11, no browser).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, utimesSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   nameWords, linesFromSessionName, linesFromDirectory, iconLines, windowIconSupport, desktopEntry, fileBase,
   leftovers, sweepWindowIcons, removeWindowIcon, parseClientList, parseWindowProps, pickXWindow, findLogo,
-  renderExpression, applyWindowIcon, stampOf,
+  renderExpression, applyWindowIcon, stampOf, pickNewPage, openKeys, windowKey,
 } from '../lib/cs-window-icon.mjs';
+import { tabNumber, parseAnchor } from '../lib/cs-window.mjs';
+import { spawnSync, spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { DEFAULTS } from '../lib/cs-config.mjs';
 
 const ICON = (over = {}) => ({ ...JSON.parse(JSON.stringify(DEFAULTS.experimental.window_icon)), enabled: true, ...over });
@@ -119,14 +123,17 @@ test('leftovers: only this port, only anchors not open, only files old enough', 
   const files = [
     f('chrome-shared-window-9226-aaaa-1.desktop', 600_000), f('chrome-shared-window-9226-aaaa-1.png', 600_000),
     f('chrome-shared-window-9226-bbbb-1.desktop', 600_000),
+    f('chrome-shared-window-9226-w77.xid', 600_000),
+    f('chrome-shared-window-9226-w77.0a1b2c3d.png', 600_000),
     f('chrome-shared-window-9226-cccc-1.desktop', 1_000), // just made
     f('chrome-shared-window-9321-aaaa-1.desktop', 600_000), // another browser
     f('google-chrome.desktop', 600_000),
   ];
-  assert.deepEqual(leftovers(files, { port: 9226, openIds: new Set(['bbbb-1']), now }).map((x) => x.name),
+  assert.deepEqual(leftovers(files, { port: 9226, openIds: new Set(['bbbb-1', 'w77']), now }).map((x) => x.name),
     ['chrome-shared-window-9226-aaaa-1.desktop', 'chrome-shared-window-9226-aaaa-1.png']);
-  assert.deepEqual(leftovers(files, { port: 9226, openIds: null, now }).map((x) => x.name),
-    ['chrome-shared-window-9226-aaaa-1.desktop', 'chrome-shared-window-9226-aaaa-1.png', 'chrome-shared-window-9226-bbbb-1.desktop']);
+  assert.deepEqual(leftovers(files, { port: 9226, openIds: new Set(['bbbb-1']), now }).map((x) => x.name),
+    ['chrome-shared-window-9226-aaaa-1.desktop', 'chrome-shared-window-9226-aaaa-1.png', 'chrome-shared-window-9226-w77.xid', 'chrome-shared-window-9226-w77.0a1b2c3d.png']);
+  assert.equal(leftovers(files, { port: 9226, openIds: null, now }).length, 5);
 });
 
 test('sweep and remove on disk', () => {
@@ -141,7 +148,8 @@ test('sweep and remove on disk', () => {
     assert.equal(removed.length, 2);
     assert.ok(existsSync(join(t.env.CS_APPLICATIONS_DIR, 'chrome-shared-window-9300-open-1.desktop')));
     assert.ok(existsSync(join(t.env.CS_APPLICATIONS_DIR, 'other.desktop')));
-    assert.equal(removeWindowIcon({ port: 9300, anchorId: 'open-1', env: t.env }).length, 1);
+    writeFileSync(join(t.env.CS_WINDOW_ICON_DIR, 'chrome-shared-window-9300-open-1.0a1b2c3d.png'), 'x');
+    assert.equal(removeWindowIcon({ port: 9300, anchorId: 'open-1', env: t.env }).length, 2);
     assert.equal(removeWindowIcon({ port: 9300, anchorId: 'open-1', env: t.env }).length, 0);
   } finally { t.done(); }
 });
@@ -177,7 +185,7 @@ function fakes({ xwins, png = Buffer.from('PNG').toString('base64') }) {
     }
     return '';
   };
-  const d = { evaluated: 0, async evaluateIn() { this.evaluated++; return { png, size: 72, stroke: 8 }; }, async browserPid() { return 10; } };
+  const d = { evaluated: 0, async drawHidden() { this.evaluated++; return { png, sizes: [72], strokes: [8] }; }, async browserPid() { return 10; } };
   return { calls, exec, d };
 }
 
@@ -188,24 +196,42 @@ test('applyWindowIcon: draws once, writes both files, tells KDE, marks the right
     writeFileSync(logo, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]));
     const env = { ...t.env, CS_WINDOW_ICON_LOGO: logo };
     const f = fakes({ xwins: [{ id: '0x7', pid: 10, name: '[4] chrome-shared window abcd-1 — s - Google Chrome' }, { id: '0x8', pid: 10, name: '[9] other - Google Chrome' }] });
-    const win = { anchor: { id: 'abcd-1', target_id: 'T1' } };
-    const args = { d: f.d, port: 9300, win, session: { name: 'CREK - Rekrutacje automatyczne v2', cwd: '/p' }, icon: ICON({ session_name: { words: 1, max_chars: 6 } }),
-      tabsOf: async () => [{ tab: 4, title: 'x' }], env, platform: 'linux', has: all, exec: f.exec, sleep: async () => {} };
+    const args = { d: f.d, port: 9300, key: 'abcd-1', session: { name: 'CREK - Rekrutacje automatyczne v2', cwd: '/p' }, icon: ICON({ session_name: { words: 1, max_chars: 6 } }),
+      tabs: async () => [{ tab: 4, title: 'x' }], env, platform: 'linux', has: all, exec: f.exec, sleep: async () => {} };
     const r = await applyWindowIcon(args);
     assert.equal(r.applied, true, r.warnings.join());
     assert.deepEqual(r.lines, ['CREK']);
     assert.equal(r.xid, '0x7');
     const base = 'chrome-shared-window-9300-abcd-1';
-    assert.equal(readFileSync(join(t.env.CS_WINDOW_ICON_DIR, `${base}.png`), 'utf8'), 'PNG');
+    const pngsOf = () => readdirSync(t.env.CS_WINDOW_ICON_DIR).filter((n) => n.endsWith('.png'));
+    assert.equal(pngsOf().length, 1);
+    assert.match(pngsOf()[0], new RegExp(`^${base}\\.[0-9a-f]{8}\\.png$`));
+    assert.equal(readFileSync(join(t.env.CS_WINDOW_ICON_DIR, pngsOf()[0]), 'utf8'), 'PNG');
     assert.match(readFileSync(join(t.env.CS_APPLICATIONS_DIR, `${base}.desktop`), 'utf8'), /Name=CREK \(chrome-shared\)/);
     assert.ok(f.calls.some((c) => c[0].startsWith('kbuildsycoca')));
     assert.deepEqual(f.calls.at(-1), ['xprop', '-id', '0x7', '-f', '_KDE_NET_WM_DESKTOP_FILE', '8u', '-set', '_KDE_NET_WM_DESKTOP_FILE', base]);
     assert.equal(r.logo, logo);
     assert.match(readFileSync(join(t.env.CS_APPLICATIONS_DIR, `${base}.desktop`), 'utf8'), /X-Chrome-Shared-Stamp=.*logo\.png/);
-    // The same text again: not drawn again, the window marked again.
-    const again = await applyWindowIcon(args);
+    assert.equal(readFileSync(join(t.env.CS_WINDOW_ICON_DIR, `${base}.xid`), 'utf8').trim(), '0x7');
+    // The same text again, the window still marked: not drawn, not searched — one xprop.
+    const calls = f.calls.length;
+    const fastExec = (cmd, a) => { f.calls.push([cmd, ...a]); return `_KDE_NET_WM_DESKTOP_FILE(UTF8_STRING) = "${base}"`; };
+    const again = await applyWindowIcon({ ...args, exec: fastExec });
     assert.equal(again.applied, true);
+    assert.equal(again.cached, true);
     assert.equal(f.d.evaluated, 1);
+    assert.equal(f.calls.length, calls + 1);
+    // The window lost the property (another window got the id): searched and marked again, not drawn.
+    const again2 = await applyWindowIcon(args);
+    assert.equal(again2.applied, true);
+    assert.equal(again2.cached, undefined);
+    assert.equal(f.d.evaluated, 1);
+    // A different text (another session in the same window): drawn again.
+    await applyWindowIcon({ ...args, session: { name: 'Gry 3D', cwd: '/p' } });
+    assert.equal(f.d.evaluated, 2);
+    assert.match(readFileSync(join(t.env.CS_APPLICATIONS_DIR, `${base}.desktop`), 'utf8'), /Name=Gry \(chrome-shared\)/);
+    assert.equal(pngsOf().length, 1, 'the old PNG is gone, the new one has another name');
+    assert.ok(readFileSync(join(t.env.CS_APPLICATIONS_DIR, `${base}.desktop`), 'utf8').includes(`Icon=${join(t.env.CS_WINDOW_ICON_DIR, pngsOf()[0])}`));
   } finally { t.done(); }
 });
 
@@ -213,8 +239,8 @@ test('applyWindowIcon: unsupported desktop, no window found — warnings, nothin
   const t = dirs();
   try {
     const f = fakes({ xwins: [{ id: '0x8', pid: 10, name: '[9] other - Google Chrome' }] });
-    const base = { d: f.d, port: 9300, win: { anchor: { id: 'abcd-1', target_id: 'T1' } }, session: { name: 'CREK', cwd: '/p' }, icon: ICON(),
-      tabsOf: async () => [{ tab: 4, title: 'x' }], has: all, exec: f.exec, sleep: async () => {}, findTries: 2 };
+    const base = { d: f.d, port: 9300, key: 'abcd-1', session: { name: 'CREK', cwd: '/p' }, icon: ICON(),
+      tabs: async () => [{ tab: 4, title: 'x' }], has: all, exec: f.exec, sleep: async () => {}, findTries: 2 };
     const gnome = await applyWindowIcon({ ...base, env: { ...t.env, XDG_CURRENT_DESKTOP: 'GNOME' }, platform: 'linux' });
     assert.equal(gnome.applied, false);
     assert.match(gnome.warnings.join(), /not supported here — desktop GNOME/);
@@ -225,4 +251,80 @@ test('applyWindowIcon: unsupported desktop, no window found — warnings, nothin
     assert.equal(lost.applied, false);
     assert.match(lost.warnings.join(), /no X11 window shows a tab/);
   } finally { t.done(); }
+});
+
+const ANCHOR_URL = 'file:///p/chrome-shared-anchor.html?anchor=abcd-1&mode=shared&role=main&session=s';
+const page = (target_id, url, title) => ({ target_id, type: 'page', url, title });
+const pickOpts = { tabNumber, isAnchor: (t) => !!parseAnchor(t) };
+
+test('pickNewPage: the newest tab of the URL, then of the host, then any; never an anchor', () => {
+  const targets = [
+    page('A', ANCHOR_URL, '[1] chrome-shared window abcd-1'),
+    page('B', 'https://example.com/', '[5] Example'),
+    page('C', 'https://example.com/#x', '[9] Example'),
+    page('D', 'https://example.com/login', '[12] Login'),
+    page('E', 'https://other.org/', '[3] Other'),
+    { target_id: 'S', type: 'service_worker', url: 'https://example.com/', title: '' },
+  ];
+  assert.equal(pickNewPage(targets, 'https://example.com/', pickOpts).target_id, 'C'); // hash ignored, highest [N]
+  assert.equal(pickNewPage(targets, 'https://example.com/redirected', pickOpts).target_id, 'D'); // same host
+  assert.equal(pickNewPage(targets, 'https://nowhere.test/', pickOpts).target_id, 'D'); // any: the newest
+  assert.equal(pickNewPage([page('X', 'https://a.test/', 'A'), page('Y', 'https://a.test/', 'A')], 'https://a.test/', pickOpts).target_id, 'Y');
+  assert.equal(pickNewPage([page('A', ANCHOR_URL, '[1] x')], ANCHOR_URL, pickOpts), null);
+});
+
+test('windowKey and openKeys: anchor ids and w<window id>', async () => {
+  assert.equal(windowKey({ anchorId: 'abcd-1', windowId: 5 }), 'abcd-1');
+  assert.equal(windowKey({ windowId: 5 }), 'w5');
+  const keys = await openKeys({
+    targets: [page('A', ANCHOR_URL, '[1] a'), page('B', 'https://x.test/', '[2] b'), { target_id: 'S', type: 'service_worker', url: '', title: '' }],
+    windowOf: async (id) => ({ A: 7, B: 8 }[id]),
+    isAnchorId: (t) => parseAnchor(t)?.id ?? null,
+  });
+  assert.deepEqual([...keys].sort(), ['abcd-1', 'w7', 'w8']);
+});
+
+// The hook must cost nothing while the module is off: it may read the config, never the browser.
+const HOOK = fileURLToPath(new URL('../hooks/window-icon', import.meta.url));
+async function hookRun(cfg, extraEnv = {}) {
+  const t = dirs();
+  const server = createServer((s) => { server.hits++; s.destroy(); });
+  server.hits = 0;
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const user = join(t.root, 'user.json');
+    writeFileSync(user, JSON.stringify(cfg));
+    const env = { ...process.env, ...t.env, ...extraEnv, CS_USER_CONFIG: user, CS_CHROME_PORT: String(server.address().port), CS_PROXY_PORT: '1', CLAUDE_PROJECT_DIR: t.root };
+    const started = Date.now();
+    const child = spawn(process.execPath, [HOOK], { env, cwd: t.root, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdin.end(JSON.stringify({ cwd: t.root, session_id: 's', tool_name: 'mcp__plugin_chrome-shared_browser__new_page', tool_input: { url: 'https://example.com/' } }));
+    let out = '';
+    child.stdout.on('data', (b) => { out += b; });
+    const code = await new Promise((r) => child.on('exit', r));
+    return { code, out, ms: Date.now() - started, hits: server.hits };
+  } finally { server.close(); t.done(); }
+}
+
+test('hook: module off (the default) — exits at once, never touches the browser', async () => {
+  const r = await hookRun({ version: 1, chrome_shared_version: '1.9.0', window: { mode: 'off' } });
+  assert.deepEqual([r.code, r.out, r.hits], [0, '', 0]);
+  const r2 = await hookRun({ version: 1, chrome_shared_version: '1.9.0', window: { mode: 'shared' }, experimental: { window_icon: { enabled: false } } });
+  assert.deepEqual([r2.code, r2.out, r2.hits], [0, '', 0]);
+});
+
+test('hook: module on but an unsupported desktop, or a broken config — no browser either', async () => {
+  const on = { version: 1, chrome_shared_version: '1.9.0', experimental: { window_icon: { enabled: true } } };
+  const r = await hookRun(on, { XDG_CURRENT_DESKTOP: 'GNOME', XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' });
+  assert.deepEqual([r.code, r.out, r.hits], [0, '', 0]);
+  const broken = await hookRun({ ...on, experimental: { window_icon: { enabled: 'yes' } } }, { XDG_CURRENT_DESKTOP: 'KDE', XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' });
+  assert.deepEqual([broken.code, broken.out, broken.hits], [0, '', 0]);
+});
+
+test('hook: module on, supported desktop — asks the browser (and stays silent when it is not Chrome)', async () => {
+  const on = { version: 1, chrome_shared_version: '1.9.0', experimental: { window_icon: { enabled: true } } };
+  const r = await hookRun(on, { XDG_CURRENT_DESKTOP: 'KDE', XDG_SESSION_TYPE: 'x11', DISPLAY: ':0', WAYLAND_DISPLAY: '' });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, '');
+  // Only where xprop and kbuildsycoca exist does it get as far as the browser.
+  if (spawnSync('sh', ['-c', 'command -v xprop && (command -v kbuildsycoca6 || command -v kbuildsycoca5)']).status === 0) assert.ok(r.hits >= 1);
 });

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
  * cs-window-icon — EXPERIMENTAL (1.9.0, off by default; config experimental.window_icon):
- * a taskbar icon of its own for each anchored session window, so that the user can tell the
- * windows of different Claude sessions apart in the panel.
+ * a taskbar icon of its own for each session window, so that the user can tell the windows of
+ * different Claude sessions apart in the panel. Independent of anchored windows (window.mode):
+ *   - an anchored window gets it on `chrome-shared-window open` (files keyed by the anchor id);
+ *   - any window gets it after a session's new_page, from the PostToolUse hook hooks/window-icon
+ *     (keyed by the anchor id when the window has one, else by the Chrome window id: w<id>).
+ *     In window.mode off logged-in pages go to the shared main window: it shows the icon of the
+ *     session that opened a tab there last.
  *
  * The icon is the Chrome logo with a short text on it (white, black outline, font size chosen to
  * fit): the first words of the session's name, the name of its directory, or lines from the config.
@@ -17,19 +22,21 @@
  *
  *   - the logo is never shipped with the plugin: it is read from the user's own Chrome installation
  *     (or the icon theme) when the icon is made; without one (or with CS_WINDOW_ICON_LOGO=none), a plain dark disc;
- *   - the PNG is drawn by the shared Chrome itself (an OffscreenCanvas in the window's anchor tab),
+ *   - the PNG is drawn by the shared Chrome itself (an OffscreenCanvas in a hidden about:blank target),
  *     so no image library is needed and the font is the system's bold sans-serif;
- *   - files: <cache>/window-icons/chrome-shared-window-<port>-<anchor>.png and
+ *   - files: <cache>/window-icons/chrome-shared-window-<port>-<key>.<hash of the text>.png and
  *     <applications>/chrome-shared-window-<port>-<anchor>.desktop (hidden: NoDisplay=true).
  *     They go when the window is closed with chrome-shared-window close; leftovers (a window closed
  *     by hand, a browser restart, a session that died) are swept by the next `open` and, every
- *     minute, by the download keeper — files of anchors no longer open in the browser on that port.
+ *     minute, by the download keeper — files whose window (anchor id or w<id>) is no longer open in
+ *     the browser on that port.
  *
  * Anywhere else (Wayland, GNOME, XFCE, other X11 desktops, Windows, macOS) the module does nothing
  * and says so in one line: the support check is windowIconSupport() below.
  */
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, delimiter, join } from 'node:path';
 import { charCount } from './cs-config.mjs';
@@ -180,7 +187,7 @@ export function findLogo({ env = process.env, candidates = LOGO_CANDIDATES } = {
  * opened right now is not swept). `files`: [{dir, name, mtimeMs}].
  */
 export function leftovers(files, { port, openIds, now = Date.now(), minAgeMs = SWEEP_MIN_AGE_MS }) {
-  const re = new RegExp(`^${PREFIX}-${port}-([A-Za-z0-9_-]+)\\.(?:desktop|png)$`);
+  const re = new RegExp(`^${PREFIX}-${port}-([A-Za-z0-9_-]+)\\.(?:[0-9a-f]{8}\\.)?(?:desktop|png|xid)$`);
   return files.filter((f) => {
     const m = re.exec(f.name);
     if (!m || now - f.mtimeMs < minAgeMs) return false;
@@ -211,12 +218,13 @@ export function sweepWindowIcons({ port, openIds, env = process.env, now, minAge
   return removed;
 }
 
-/** Remove the icon files of one window (closed with chrome-shared-window close). */
+/** Remove the icon files of one window (closed with chrome-shared-window close); `anchorId` is its key. */
 export function removeWindowIcon({ port, anchorId, env = process.env }) {
   const p = iconPaths(env);
   const base = fileBase(port, anchorId);
   const removed = [];
-  for (const f of [join(p.applications, `${base}.desktop`), join(p.icons, `${base}.png`)]) {
+  const pngs = (() => { try { return readdirSync(p.icons).filter((n) => n.startsWith(`${base}.`) && n.endsWith('.png')); } catch { return []; } })();
+  for (const f of [join(p.applications, `${base}.desktop`), ...pngs.map((n) => join(p.icons, n)), join(p.icons, `${base}.xid`)]) {
     try { unlinkSync(f); removed.push(f); } catch { /* not there */ }
   }
   return removed;
@@ -354,15 +362,59 @@ export function renderExpression({ logo, lines, size = ICON_SIZE }) {
 })()`;
 }
 
+// ---------------------------------------------------------------- which window
+
+/** The key of a window's icon files: its anchor id when it has an anchor tab, else `w<Chrome window id>`. */
+export const windowKey = ({ anchorId = null, windowId }) => anchorId ?? `w${windowId}`;
+
+/**
+ * The tab a `new_page` just opened, among the browser's page targets ([{target_id, type, url, title}],
+ * cs-window driver format): the pages showing the asked URL (hash ignored), else the pages of its
+ * host (a redirect), else every page; of those, the newest — the highest [N] (the tab-numbering
+ * extension counts up), else the last one listed. Anchor tabs never count. null when there is none.
+ */
+export function pickNewPage(targets, url, { tabNumber, isAnchor }) {
+  const pages = targets.filter((t) => t.type === 'page' && !isAnchor(t));
+  const norm = (u) => { try { const x = new URL(u); x.hash = ''; return x.href; } catch { return null; } };
+  const host = (u) => { try { return new URL(u).host; } catch { return null; } };
+  const want = norm(url);
+  let pool = want ? pages.filter((t) => norm(t.url) === want) : [];
+  if (!pool.length && host(url)) pool = pages.filter((t) => host(t.url) === host(url));
+  if (!pool.length) pool = pages;
+  if (!pool.length) return null;
+  const numbered = pool.filter((t) => tabNumber(t.title) != null);
+  if (numbered.length) return numbered.reduce((a, b) => (tabNumber(b.title) > tabNumber(a.title) ? b : a));
+  return pool.at(-1);
+}
+
+/**
+ * The keys of every window open in the browser: anchor ids and `w<window id>` of windows with pages.
+ * For the sweep: icon files of any other key are leftovers.
+ */
+export async function openKeys({ targets, windowOf, isAnchorId }) {
+  const keys = new Set();
+  for (const t of targets.filter((x) => x.type === 'page')) {
+    const a = isAnchorId(t);
+    if (a) keys.add(a);
+    const w = await windowOf(t.target_id).catch(() => null);
+    if (w != null) keys.add(`w${w}`);
+  }
+  return keys;
+}
+
 // ---------------------------------------------------------------- applying it
 
 /**
- * Give the window `win` (an anchored window, cs-window findWindow/openWindow) its icon.
- * `d`: the cs-window driver (evaluateIn, browserPid); `tabsOf(win)`: its tabs ([{tab, title}]).
+ * Give one Chrome window its icon. `key`: windowKey() of the window (the file names);
+ * `tabs()`: the window's tabs now ([{tab, title}]), to find its X11 window;
+ * `d`: the cs-window driver (drawHidden, browserPid).
+ * The icon is drawn in a hidden about:blank target (never in a web page: no CSP in the way).
+ * The X11 window found is remembered next to the icon (<base>.xid): while the text is the same and
+ * that window still carries the property, a repeated call costs one xprop.
  * Never throws: returns {applied, lines, source, icon, desktop, xid, logo, warnings}; when it does
  * nothing, `warnings` says why in one line each.
  */
-export async function applyWindowIcon({ d, port, win, session, icon, tabsOf, env = process.env, platform = process.platform,
+export async function applyWindowIcon({ d, port, key, session, icon, tabs, env = process.env, platform = process.platform,
   has = undefined, exec = run, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), findTries = 20 }) {
   const result = { applied: false, lines: [], source: null, icon: null, desktop: null, xid: null, logo: null, warnings: [] };
   const support = windowIconSupport({ platform, env, ...(has ? { has } : {}) });
@@ -373,33 +425,47 @@ export async function applyWindowIcon({ d, port, win, session, icon, tabsOf, env
   if (!t.lines.length) return result;
   try {
     const p = iconPaths(env);
-    const base = fileBase(port, win.anchor.id);
-    const png = join(p.icons, `${base}.png`);
+    const base = fileBase(port, key);
     const desktop = join(p.applications, `${base}.desktop`);
+    const xidFile = join(p.icons, `${base}.xid`);
     const logo = findLogo({ env });
     const stamp = stampOf(t.lines, logo?.path);
+    // The PNG's name carries a hash of what it shows: a panel that caches icons by path (Plasma
+    // does) sees a new path when the text changes (another session in the same window).
+    const png = join(p.icons, `${base}.${createHash('sha256').update(stamp).digest('hex').slice(0, 8)}.png`);
     let current = false;
     try { current = existsSync(png) && readFileSync(desktop, 'utf8').includes(`X-Chrome-Shared-Stamp=${oneLine(stamp)}\n`); } catch { current = false; }
-    if (!current) {
+    Object.assign(result, { icon: png, desktop, logo: logo?.path ?? null });
+    if (current) {
+      // Fast path: same text, and the remembered X11 window still points at this entry.
+      let xid = null;
+      try { xid = readFileSync(xidFile, 'utf8').trim(); } catch { xid = null; }
+      if (xid && /^0x[0-9a-f]+$/i.test(xid)) {
+        let has = '';
+        try { has = exec('xprop', ['-id', xid, '_KDE_NET_WM_DESKTOP_FILE']); } catch { has = ''; }
+        if (has.includes(`"${base}"`)) return Object.assign(result, { applied: true, xid, cached: true });
+      }
+    } else {
       if (!logo) result.warnings.push('no Chrome logo found on this system — a plain background is used');
       const dataUrl = logo ? `data:image/png;base64,${logo.bytes.toString('base64')}` : null;
-      const drawn = await d.evaluateIn(win.anchor.target_id, renderExpression({ logo: dataUrl, lines: t.lines }));
+      const drawn = await d.drawHidden(renderExpression({ logo: dataUrl, lines: t.lines }));
       mkdirSync(p.icons, { recursive: true });
       mkdirSync(p.applications, { recursive: true });
+      try { for (const n of readdirSync(p.icons)) if (n.startsWith(`${base}.`) && n.endsWith('.png')) unlinkSync(join(p.icons, n)); } catch { /* none */ }
       writeFileSync(png, Buffer.from(drawn.png, 'base64'));
-      writeFileSync(desktop, desktopEntry({ anchorId: win.anchor.id, port, lines: t.lines, icon: png, session, stamp }));
+      writeFileSync(desktop, desktopEntry({ anchorId: key, port, lines: t.lines, icon: png, session, stamp }));
       try { exec(support.sycoca, [], { timeout: 60000 }); } catch (err) { result.warnings.push(`${support.sycoca}: ${err.message}`); }
     }
-    Object.assign(result, { icon: png, desktop, logo: logo?.path ?? null });
     const pid = await d.browserPid().catch(() => null);
     let pick = { xid: null, reason: 'not looked for' };
     for (let i = 0; i < findTries; i++) {
-      pick = pickXWindow(listXWindows(exec), { pid, tabs: await tabsOf(win) });
+      pick = pickXWindow(listXWindows(exec), { pid, tabs: await tabs() });
       if (pick.xid) break;
       await sleep(250);
     }
     if (!pick.xid) { result.warnings.push(`window icon: ${pick.reason} — the icon files are ready, but the window was not marked`); return result; }
     exec('xprop', ['-id', pick.xid, '-f', '_KDE_NET_WM_DESKTOP_FILE', '8u', '-set', '_KDE_NET_WM_DESKTOP_FILE', base]);
+    try { writeFileSync(xidFile, `${pick.xid}\n`); } catch { /* only a shortcut */ }
     Object.assign(result, { applied: true, xid: pick.xid });
   } catch (err) {
     result.warnings.push(`window icon failed: ${err.message}`);

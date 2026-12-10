@@ -48,8 +48,9 @@
 //
 // With the cleanup, the files of the experimental window icon (lib/cs-window-icon.mjs) whose
 // window is gone — closed by hand, or the browser restarted — are removed: the .desktop entries
-// and PNGs of this Chrome port whose anchor tab is no longer open (all of them while Chrome is
-// down), older than two minutes. Also off with CS_CLEANUP=0.
+// and PNGs of this Chrome port whose window (anchor id, or Chrome window id for windows without
+// an anchor) is no longer open — all of them while Chrome is down — older than two minutes. Also
+// off with CS_CLEANUP=0.
 
 import fs from 'node:fs';
 import net from 'node:net';
@@ -60,7 +61,7 @@ import {fileURLToPath} from 'node:url';
 import {syncTabNumbers, SYNC_MS, COLD_START_GRACE_MS} from '../lib/cs-tabnumbers.mjs';
 import {parsePs, parseListeners, planCleanup, stopProcess, startOwn, CLEANUP_MS} from '../lib/cs-procs.mjs';
 import {parseAnchor} from '../lib/cs-window.mjs';
-import {sweepWindowIcons} from '../lib/cs-window-icon.mjs';
+import {sweepWindowIcons, openKeys} from '../lib/cs-window-icon.mjs';
 
 const PORT = Number(process.env.CS_CHROME_PORT ?? 9226);
 const VERSION = (() => {
@@ -281,9 +282,11 @@ async function sweepIcons() {
     let openIds = null; // null: Chrome is down, every icon file of this port is a leftover
     if (cdp) {
       const {targetInfos = []} = await cdp.send('Target.getTargets');
-      openIds = new Set(targetInfos
-        .map(t => parseAnchor({type: t.type, url: t.url, title: t.title, target_id: t.targetId}))
-        .filter(Boolean).map(a => a.id));
+      openIds = await openKeys({
+        targets: targetInfos.map(t => ({type: t.type, url: t.url, title: t.title, target_id: t.targetId})),
+        windowOf: async id => (await cdp.send('Browser.getWindowForTarget', {targetId: id})).windowId,
+        isAnchorId: t => parseAnchor(t)?.id ?? null,
+      });
     } else if (await chromePortOpen()) {
       return; // up, but not connected yet: next time
     }
