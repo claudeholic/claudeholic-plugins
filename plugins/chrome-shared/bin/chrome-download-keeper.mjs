@@ -39,6 +39,12 @@
 // old plugin directory) for its own, in place: no Chrome restart, windows and
 // tabs stay, tabs keep their numbers. Off with CS_TAB_NUMBERS=0, like the
 // proxy's own load.
+//
+// Third job, for the same reason: leftover plugin processes (lib/cs-procs.mjs).
+// Every minute it stops session stubs whose Claude session is gone, and
+// replaces an older mux server (only while its engine is not running) and an
+// older lazy proxy (only with no open connection) with its own version's
+// copy. Never Chrome, never another user's processes. Off with CS_CLEANUP=0.
 
 import fs from 'node:fs';
 import net from 'node:net';
@@ -47,6 +53,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {syncTabNumbers, SYNC_MS, COLD_START_GRACE_MS} from '../lib/cs-tabnumbers.mjs';
+import {parsePs, parseListeners, planCleanup, stopProcess, startOwn, CLEANUP_MS} from '../lib/cs-procs.mjs';
 
 const PORT = Number(process.env.CS_CHROME_PORT ?? 9226);
 const VERSION = (() => {
@@ -238,6 +245,61 @@ async function tick() {
   }
 }
 
+// ---- leftover plugin processes ----------------------------------------------
+
+const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PROXY_PORT = Number(process.env.CS_PROXY_PORT ?? 9227);
+const CLEANUP = process.env.CS_CLEANUP !== '0';
+const MUX_SOCKET = path.join(os.homedir(), '.cache', 'chrome-shared', 'mux.sock');
+
+// Unknown counts as busy: the proxy is replaced only when we are sure no one uses it.
+function proxyBusy() {
+  try {
+    const out = execFileSync('ss', ['-tnH', 'state', 'established', '(', 'sport', '=', `:${PROXY_PORT}`, ')'],
+      {encoding: 'utf8', timeout: 3000});
+    return out.trim() !== '';
+  } catch { return true; }
+}
+
+function listeners() {
+  let text = '';
+  for (const flags of ['-ltnpH', '-xlpH']) {
+    try { text += execFileSync('ss', [flags], {encoding: 'utf8', timeout: 3000}) + '\n'; } catch {}
+  }
+  return parseListeners(text);
+}
+
+let cleaning = false;
+async function cleanup() {
+  if (!CLEANUP || cleaning) return;
+  cleaning = true;
+  try {
+    const ps = execFileSync('ps', ['-ww', '-eo', 'pid=,ppid=,uid=,args='], {encoding: 'utf8', timeout: 5000});
+    const procs = parsePs(ps);
+    const plan = planCleanup(procs, {
+      uid: process.getuid(), version: VERSION, proxyBusy: proxyBusy(), listeners: listeners(),
+      muxSocket: MUX_SOCKET, proxyAddr: `127.0.0.1:${PROXY_PORT}`,
+    });
+    for (const step of plan) {
+      try {
+        const argv = await stopProcess(step.pid, procs.find(p => p.pid === step.pid).argv.join(' '));
+        if (!argv) continue;
+        log(`cleanup: stopped ${step.role} ${step.version} (pid ${step.pid}): ${step.reason}`);
+        if (step.action === 'replace') {
+          startOwn(step.role, argv, BIN_DIR);
+          log(`cleanup: started ${step.role} ${VERSION} in its place`);
+        }
+      } catch (e) {
+        log(`cleanup: ${step.role} pid ${step.pid}: ${e.message}`);
+      }
+    }
+  } catch (e) {
+    log(`cleanup failed: ${e.message}`);
+  } finally {
+    cleaning = false;
+  }
+}
+
 // ---- control socket (singleton, version takeover, leases) ------------------
 
 function serve() {
@@ -319,3 +381,5 @@ if (!(await listen())) process.exit(0);
 log(`started (port ${PORT}, dir ${DIR})`);
 await tick();
 setInterval(tick, POLL_MS);
+setTimeout(cleanup, 30_000);
+setInterval(cleanup, CLEANUP_MS);

@@ -27,8 +27,21 @@ Tab numbers in PDF tabs, and a browser that follows plugin updates.
   takes over the `[N]` the tabs show, or the one hidden in a PDF tab's page). A failed load puts
   the old copy back; a refused uninstall leaves the old copy alone. A copy disabled in Chrome is
   left disabled; `CS_TAB_NUMBERS=0` turns this off too.
-- Tests: 59 (25 new: the title check and the guard as pure functions, number takeover, the sync's
-  plan and CDP steps on a fake browser).
+- **Leftover plugin processes.** The lazy proxy and the mux server are singletons that no newer
+  version ever replaced (a user's machine had a 1.5.2 proxy from October and a 1.6.0 mux server
+  serving sessions of 1.8.0). Every minute the download keeper now (`lib/cs-procs.mjs`, from
+  `ps` and `ss`): stops session stubs whose Claude session is gone (no `claude` among their
+  ancestors); replaces an older mux server, only while its engine is not running, with its own
+  version's copy (same engine and flags; connected stubs reconnect on their next call); replaces
+  an older lazy proxy, only with no open connection on its port. Only the user's own processes,
+  only scripts of a versioned plugin directory, and a singleton only when it listens on the
+  keeper's own socket or port; never Chrome. Stubs of live sessions stay, whatever their version:
+  they end when their session ends. Off with `CS_CLEANUP=0`.
+- The session stub also exits when its parent process is gone (checked every 30 s), not only when
+  the session closes its stdin.
+- Tests: 74 (40 new: the title check and the guard as pure functions, number takeover, the sync's
+  plan and CDP steps on a fake browser, the cleanup plan on `ps`/`ss` text shaped after a real
+  machine, and stopping/replacing on test processes).
 
 ## 1.8.1 — 2026-12-09
 

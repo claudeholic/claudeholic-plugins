@@ -83,6 +83,7 @@ a file, and takes about 20 ms.
 | `CS_CHROME_PORT` | `9226` | Chrome CDP port |
 | `CS_ENGINE_IDLE_MS` | `7200000` | Engine idle shutdown threshold (ms); `0` = never |
 | `CS_TAB_NUMBERS` | `1` | Set to `0` to disable tab numbering (the proxy's load and the keeper's switch to a new version) |
+| `CS_CLEANUP` | `1` | Set to `0` to stop the download keeper from ending orphaned session stubs and replacing an older idle mux server and lazy proxy |
 | `CS_UPDATE_INTERVAL` | `21600` | Engine update check interval (seconds) |
 | `CS_DOWNLOAD_DIR` | `<XDG download dir>/chrome-shared` | Where isolated windows save downloads (download keeper) |
 | `CS_USER_CONFIG` | `~/.claude/chrome-shared.config.json` | Path of the user config file |

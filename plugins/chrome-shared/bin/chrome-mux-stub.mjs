@@ -364,4 +364,16 @@ process.on('SIGINT', () => {
   process.exit(0);
 });
 
+// The session ends the stub by closing stdin ('end' above). Should the session die in a way that
+// leaves stdin open (another process still holding the other end), the stub would outlive it, so
+// it also leaves as soon as its parent is gone (it gets re-parented). process.ppid is read live.
+const SESSION_PID = process.ppid;
+setInterval(() => {
+  if (process.ppid !== SESSION_PID) {
+    log(`session process ${SESSION_PID} is gone, exiting`);
+    cleanupDaemonSocket();
+    process.exit(0);
+  }
+}, 30_000).unref();
+
 log('stub started, engine:', engineEntry);
