@@ -1,16 +1,27 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * chrome-shared-window — the anchored window a Claude session and its agents work in.
+ * chrome-shared-window — the anchored window a Claude session and its agents work in, and the
+ * windows other programs (plugins) order for their own work.
  *
- *   chrome-shared-window open [--shared|--isolated] [--new]        # main session: the window, its anchor id
- *   chrome-shared-window tab --anchor ID --url U [--url U]...      # a new tab in that window
+ *   chrome-shared-window open [--shared|--isolated] [--new] [--url U]... [--file F]...
+ *                                                                  # main session: the window, its anchor id
+ *   chrome-shared-window open --owner P --role R [--name N] [--scope session|browser] [--shared|--isolated]
+ *                                                                  # a program's window (any window.mode)
+ *   chrome-shared-window tab --anchor ID --url U [--url U]... [--file F]...   # new tabs in that window
  *   chrome-shared-window tabs --anchor ID                          # the tabs of that window
  *   chrome-shared-window close-tab --anchor ID --tab N [--tab N]... [--target T]...
- *   chrome-shared-window close --anchor ID [--keep N[,N...]]       # main session: the window, anchor last
- *   chrome-shared-window list [--all]                              # this session's windows (--all: everyone's)
+ *   chrome-shared-window close --anchor ID [--keep N[,N...] | --if-empty]   # the window, anchor last
+ *   chrome-shared-window list [--all] [--owner P]                  # this session's windows (--all: everyone's)
  *
  * Every command takes --json. The rules for using it are in the chrome-shared-default skill.
+ *
+ * Program windows (1.9.0): a plugin orders its window with --owner and --role (and --name, --scope);
+ * it gets a fixed anchor id (`<owner>-<role>[-<name>]…`) that it hands to its agents as the usual
+ * line `chrome-shared anchor: <ID>`. They do not depend on window.mode: the config's mode is only
+ * the default of a session's own window. Foreign anchors (another program's own anchor pages,
+ * declared in the config's anchors.foreign) are found, listed and get tabs, but chrome-shared never
+ * opens or closes such a window.
  *
  * EXPERIMENTAL (1.9.0): with experimental.window_icon.enabled in the config, open also gives the
  * window a taskbar icon of its own (lib/cs-window-icon.mjs; KDE Plasma on X11 only — elsewhere one
@@ -20,11 +31,15 @@
  * EXPERIMENTAL (1.9.0): with experimental.window_desktop.enabled, open moves the window it opens to
  * the configured virtual desktop (lib/cs-window-desktop.mjs; X11 window managers with EWMH desktops
  * — elsewhere one warning line); a window that was already open is left where it is.
+ * Both apply to program windows the same way.
  * See lib/cs-window.mjs for how the window and its anchor work.
  *
- * Exit: 0 — done; 1 — no browser, or the browser failed; 2 — usage or config error;
- * 3 — no window with that anchor is open; 4 — a tab was not in the window (nothing done to it).
+ * Exit: 0 — done; 1 — no browser, or the browser failed; 2 — usage or config error, or a foreign
+ * window asked to close; 3 — no window with that anchor is open; 4 — a tab was not in the window
+ * (nothing done to it).
  */
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { findSharedBrowser, navigableUrl } from '../lib/cs-cdp.mjs';
 import * as W from '../lib/cs-window.mjs';
 import { sessionInfo, shortSession } from '../lib/cs-session.mjs';
@@ -36,23 +51,32 @@ const ASK = 'Ask the session that started you for an anchor (see the chrome-shar
 
 function usage(msg) {
   if (msg) console.error(`chrome-shared-window: ${msg}`);
-  console.error(`usage: chrome-shared-window open [--shared|--isolated] [--new] [--json]
-       chrome-shared-window tab --anchor ID --url URL [--url URL]... [--json]
+  console.error(`usage: chrome-shared-window open [--shared|--isolated] [--new] [--url URL]... [--file PATH]... [--json]
+       chrome-shared-window open --owner PROGRAM --role ROLE [--name NAME] [--scope session|browser] [--shared|--isolated] [--url URL]... [--file PATH]... [--json]
+       chrome-shared-window tab --anchor ID (--url URL | --file PATH)... [--json]
        chrome-shared-window tabs --anchor ID [--json]
        chrome-shared-window close-tab --anchor ID --tab N [--tab N]... [--target TARGET_ID]... [--json]
-       chrome-shared-window close --anchor ID [--keep N[,N...]] [--json]
-       chrome-shared-window list [--all] [--json]
+       chrome-shared-window close --anchor ID [--keep N[,N...] | --if-empty] [--json]
+       chrome-shared-window list [--all] [--owner PROGRAM] [--json]
 
   open        (main session) the session's window: the one already open, or a new one in the mode
               of the config (chrome-shared-config) or of --shared / --isolated. --new: a further
               window with an anchor of its own (e.g. --new --isolated when logins would cross).
               Prints the anchor id to hand to every agent.
-  tab         open a tab in the anchored window, in the background, on URL; prints [N] | URL
+              With --owner: the window a program (plugin) orders for its own work — found again by
+              owner, role, name and scope, opened under a fixed id when there is none (shared mode
+              unless --isolated), in any window.mode. --scope session (the default): this session's;
+              browser: one for every session.
+              --url / --file: tabs opened in the window right away (as with tab)
+  tab         open tabs in the anchored window, in the background: --url (http, https, or
+              about:blank for a script's own tab) or --file (a local file, e.g. a PDF); prints [N] | URL
   tabs        the tabs of the anchored window ([N], URL, title); the anchor is marked
   close-tab   close tabs of the anchored window by [N] (or target id); refuses anything else
-  close       (main session) close every tab of the window except --keep, the anchor last;
-              when something is kept, the anchor stays too
-  list        the anchored windows of this session (--all: of every session) with their tabs count`);
+  close       close every tab of the window except --keep, the anchor last; when something is kept,
+              the anchor stays too. --if-empty: close it only when nothing but the anchor is in it.
+              Never a foreign window (one declared in the config): its owner closes it
+  list        the anchored windows of this session (--all: of every session), with their owner and
+              tabs count; --owner: only that program's`);
   process.exit(2);
 }
 
@@ -66,13 +90,19 @@ for (let i = 1; i < argv.length; i++) {
   const a = argv[i];
   const val = () => { const v = argv[++i]; if (v === undefined) usage(`${a} needs a value`); return v; };
   if (a === '--anchor') opt.anchor = val();
-  else if (a === '--url') opt.urls.push(val());
+  else if (a === '--url') opt.urls.push({ url: val() });
+  else if (a === '--file') opt.urls.push({ file: val() });
   else if (a === '--tab') opt.tabs.push(...val().replace(/[[\]]/g, '').split(',').filter(Boolean).map(Number));
   else if (a === '--target') opt.targets.push(val());
   else if (a === '--keep') opt.keep.push(...val().replace(/[[\]]/g, '').split(',').filter(Boolean).map(Number));
+  else if (a === '--if-empty') opt.ifEmpty = true;
   else if (a === '--shared') opt.mode = 'shared';
   else if (a === '--isolated') opt.mode = 'isolated';
   else if (a === '--new') opt.extra = true;
+  else if (a === '--owner') opt.owner = val();
+  else if (a === '--role') opt.role = val();
+  else if (a === '--name') opt.name = val();
+  else if (a === '--scope') opt.scope = val();
   else if (a === '--all') opt.all = true;
   else if (a === '--json') opt.json = true;
   else if (a === '-h' || a === '--help') usage();
@@ -81,10 +111,29 @@ for (let i = 1; i < argv.length; i++) {
 const needsAnchor = ['tab', 'tabs', 'close-tab', 'close'];
 if (needsAnchor.includes(cmd) && !opt.anchor) usage(`${cmd} needs --anchor ID. ${ASK}`);
 if (opt.anchor && !W.validAnchorId(opt.anchor)) usage(`not an anchor id: ${opt.anchor}`);
-if (cmd === 'tab' && !opt.urls.length) usage('tab needs --url');
+if (cmd === 'tab' && !opt.urls.length) usage('tab needs --url or --file');
+if (opt.urls.length && cmd !== 'tab' && cmd !== 'open') usage(`${cmd} takes no --url / --file`);
 if (cmd === 'close-tab' && !opt.tabs.length && !opt.targets.length) usage('close-tab needs --tab N or --target ID');
+if (opt.ifEmpty && (cmd !== 'close' || opt.keep.length)) usage('--if-empty goes with close, without --keep');
 for (const n of [...opt.tabs, ...opt.keep]) if (!Number.isInteger(n) || n < 1) usage('a tab is its number N from [N] in the title');
-try { opt.urls = opt.urls.map(navigableUrl); } catch (err) { usage(err.message); }
+if (cmd === 'open' && opt.owner) {
+  if (!W.validOwner(opt.owner)) usage(`not an owner name: ${opt.owner} (2–24 lowercase letters and digits, starting with a letter; "session" is chrome-shared's own)`);
+  if (!opt.role) usage('open --owner needs --role');
+  if (!W.validRole(opt.role)) usage(`not a role: ${opt.role} (1–24 lowercase letters, digits and _, starting with a letter)`);
+  if (opt.name !== undefined && !W.validName(opt.name)) usage(`not a window name: ${opt.name} (1–80 letters, digits, - and _)`);
+  if (opt.scope !== undefined && !W.SCOPES.includes(opt.scope)) usage(`--scope is session or browser, not ${opt.scope}`);
+  if (opt.extra) usage('--new is for a session\'s own windows; a program\'s window is one per owner, role, name and scope');
+} else {
+  if (opt.role !== undefined || opt.name !== undefined || opt.scope !== undefined) usage('--role, --name and --scope go with open --owner');
+  if (opt.owner !== undefined && !(cmd === 'list' && W.validOwner(opt.owner))) usage(cmd === 'list' ? `not an owner name: ${opt.owner}` : '--owner goes with open or list');
+}
+try {
+  opt.urls = opt.urls.map((u) => {
+    if (u.file !== undefined) return pathToFileURL(resolve(String(u.file))).href;
+    if (String(u.url).trim() === 'about:blank') return 'about:blank';
+    return navigableUrl(u.url);
+  });
+} catch (err) { usage(err.message); }
 
 const print = (obj, lines) => {
   if (opt.json) console.log(JSON.stringify(obj, null, 1));
@@ -92,35 +141,42 @@ const print = (obj, lines) => {
 };
 
 const session = sessionInfo();
+const program = cmd === 'open' && !!opt.owner;
 
 // Config first: a broken file is reported before anything opens.
-let config = null;
 if (cmd === 'open') {
-  if (!session.id) {
+  if (!session.id && (!program || (opt.scope ?? 'session') === 'session')) {
     console.error('chrome-shared-window: CLAUDE_CODE_SESSION_ID is not set — run open from a Claude Code session (Bash tool)');
     process.exit(2);
   }
   const made = ensureUserConfig({ sessionCwd: session.cwd });
   if (made.created) console.error(`chrome-shared-window: no config yet — wrote ${made.path} with the defaults (window.mode: off); edit it, or add a project file (chrome-shared-config)`);
   else if (made.error) console.error(`chrome-shared-window: warning: could not write ${made.path} (${made.error}) — using the defaults`);
-  config = loadConfig({ sessionCwd: session.cwd, flags: { mode: opt.mode } });
-  if (config.errors.length) {
+}
+const config = loadConfig({ sessionCwd: session.cwd, flags: { mode: program ? undefined : opt.mode } });
+if (config.errors.length) {
+  if (cmd === 'open' && !program) {
     for (const e of config.errors) console.error(`chrome-shared-window: ${e}`);
     console.error('chrome-shared-window: fix the config (chrome-shared-config shows the details) or pass --shared / --isolated');
     if (!opt.mode) process.exit(2);
+  } else {
+    // Everything else works without the config; only the foreign anchors it declares are missing.
+    console.error(`chrome-shared-window: warning: the config has errors (chrome-shared-config shows them) — foreign anchors from it are not recognized`);
   }
-  if (!config.errors.length && !anchorsEnabled(config.settings)) {
-    const src = config.sources.find((x) => x.level === config.origin['window.mode']);
-    console.error(`chrome-shared-window: anchored session windows are off (window.mode: off, ${src?.path ? `from ${src.path}` : 'the default'}). `
-      + 'Use the browser as the chrome-shared-default skill says for this mode (isolatedContext per session). '
-      + 'To turn anchors on, set window.mode to "shared" or "isolated" (chrome-shared-config init --project --mode shared), or pass --shared / --isolated for this once.');
-    process.exit(2);
-  }
+}
+const foreign = config.errors.length ? [] : config.settings.anchors.foreign;
+if (cmd === 'open' && !program && !config.errors.length && !anchorsEnabled(config.settings)) {
+  const src = config.sources.find((x) => x.level === config.origin['window.mode']);
+  console.error(`chrome-shared-window: anchored session windows are off (window.mode: off, ${src?.path ? `from ${src.path}` : 'the default'}). `
+    + 'Use the browser as the chrome-shared-default skill says for this mode (isolatedContext per session). '
+    + 'To turn anchors on, set window.mode to "shared" or "isolated" (chrome-shared-config init --project --mode shared), or pass --shared / --isolated for this once. '
+    + '(A program\'s window — open --owner — works in any mode.)');
+  process.exit(2);
 }
 
 const port = await findSharedBrowser();
 if (!port) {
-  console.error('chrome-shared-window: the shared Chrome did not answer (ports 9226 and 9227). '
+  console.error(`chrome-shared-window: the shared Chrome did not answer (ports ${[...new Set([process.env.CS_CHROME_PORT ?? 9226, process.env.CS_PROXY_PORT ?? 9227])].join(' and ')}). `
     + 'Is the chrome-shared plugin enabled in this session? Its MCP server starts the proxy; any browser tool call (list_pages) wakes it.');
   process.exit(1);
 }
@@ -137,26 +193,42 @@ try {
 process.exit(code);
 
 async function needWindow() {
-  const win = await W.findWindow(d, opt.anchor);
+  const win = await W.findWindow(d, opt.anchor, { foreign });
   if (!win) {
     console.error(`chrome-shared-window: no window with anchor ${opt.anchor} is open (it was closed, or the browser restarted). `
-      + `${ASK} The session that owns it can run: chrome-shared-window open`);
+      + `${ASK} The session that owns it can run: chrome-shared-window open — or, for a program's window, what the program says (its task may tell you how to reopen it).`);
     return null;
   }
   for (const w of win.warnings) console.error(`warning: ${w}`);
   return win;
 }
 
-function describe(a) {
-  return `${a.id} — ${a.mode}, ${a.role === 'main' ? 'session window' : 'extra window'}, session ${a.name ?? '?'} (${a.session ?? '?'}${a.pid ? `, pid ${a.pid}` : ''}), dir ${a.cwd ?? '?'}`;
+/** Tabs `urls` into `win`: {out, lines}. */
+async function openTabs(win, urls) {
+  const out = [];
+  for (const u of urls) out.push(await W.openTab(d, win, u));
+  return {
+    out,
+    lines: [
+      ...out.map((t) => `${t.tab != null ? `[${t.tab}]` : '-'} | ${t.url}${t.error ? ` | error: ${t.error} — the tab was closed again; nothing is open for this URL` : ''}${t.tab == null && t.target_id ? ` | target ${t.target_id}` : ''}`),
+      ...out.flatMap((t) => t.warnings.map((x) => `warning: ${x}`)),
+    ],
+  };
 }
 
 async function run() {
   if (cmd === 'open') {
-    const mode = config.errors.length ? opt.mode : config.settings.window.mode;
-    const origin = config.errors.length ? 'flag' : config.origin['window.mode'];
+    let mode;
+    let origin;
+    if (program) { mode = opt.mode ?? 'shared'; origin = opt.mode ? 'flag' : 'program'; } else {
+      mode = config.errors.length ? opt.mode : config.settings.window.mode;
+      origin = config.errors.length ? 'flag' : config.origin['window.mode'];
+    }
     const src = config.sources.find((s) => s.level === origin);
-    const w = await W.openWindow(d, session, { mode, extra: !!opt.extra, short: shortSession(session.id) });
+    const w = await W.openWindow(d, session, {
+      mode, extra: !!opt.extra, short: shortSession(session.id), foreign,
+      ...(program ? { owner: opt.owner, role: opt.role, name: opt.name ?? null, scope: opt.scope ?? 'session' } : {}),
+    });
     const a = w.anchor;
     // Leftover icon files of windows that are gone (closed by hand, a browser restart): swept on
     // every open, whether or not the module is on now — it may have been on before.
@@ -168,44 +240,53 @@ async function run() {
     // window opened now — one already open may have been moved where the user wants it.
     let desktop = null;
     const desk = config.settings.experimental.window_desktop;
-    if (desk.enabled && w.created) {
+    if (!config.errors.length && desk.enabled && w.created) {
       desktop = await applyWindowDesktop({ d, desk, tabs: () => W.windowTabs(d, w) });
     }
     let icon = null;
-    if (config.settings.experimental.window_icon.enabled) {
+    if (!config.errors.length && config.settings.experimental.window_icon.enabled) {
       icon = await applyWindowIcon({ d, port, key: a.id, session, icon: config.settings.experimental.window_icon, tabs: () => W.windowTabs(d, w) });
     }
-    print({ anchor: a.id, mode: a.mode, role: a.role, created: w.created, window_id: w.window_id, anchor_tab: a.tab,
-      mode_from: origin, config: src?.path ?? null, session, warnings: w.warnings ?? [], window_icon: icon, window_desktop: desktop }, [
+    const tabs = opt.urls.length ? await openTabs(w, opt.urls) : { out: [], lines: [] };
+    const from = origin === 'flag' ? 'the command line' : origin === 'program' ? 'the default of a program\'s window' : origin === 'default' ? 'the default — no config sets window.mode' : `the ${origin} config ${src.path}`;
+    print({ anchor: a.id, mode: a.mode, owner: a.owner, role: a.role, name: a.wname, scope: a.scope, legacy: a.legacy,
+      created: w.created, window_id: w.window_id, anchor_tab: a.tab,
+      mode_from: origin, config: src?.path ?? null, session, warnings: w.warnings ?? [], window_icon: icon, window_desktop: desktop,
+      tabs: tabs.out }, [
       `anchor: ${a.id}`,
-      `mode: ${a.mode}${w.created ? ` (from ${origin === 'flag' ? 'the command line' : origin === 'default' ? 'the default — no config sets window.mode' : `the ${origin} config ${src.path}`})` : ''}`,
+      `mode: ${a.mode}${w.created ? ` (from ${from})` : ''}`,
+      ...(a.owner !== W.SESSION_OWNER ? [`owner: ${a.owner}, role ${a.role}${a.wname ? `, name ${a.wname}` : ''}, scope ${a.scope}${a.legacy ? ' (an anchor of an older version of it)' : ''}`] : []),
       `window: ${w.created ? 'opened now, in the background' : 'already open'}${a.tab ? `, anchor tab [${a.tab}]` : ''}`,
-      `session: ${session.name ?? '?'} (${session.id}${session.pid ? `, pid ${session.pid}` : ''}), dir ${session.cwd}`,
+      `session: ${session.name ?? '?'} (${session.id ?? '?'}${session.pid ? `, pid ${session.pid}` : ''}), dir ${session.cwd}`,
       ...(w.warnings ?? []).map((x) => `warning: ${x}`),
       ...(desktop?.applied ? [`window desktop (experimental): ${desktop.already ? 'already on' : 'moved to'} desktop ${desktop.desktop}`] : []),
       ...(desktop?.warnings ?? []).map((x) => `warning: ${x}`),
       ...(icon?.applied ? [`window icon (experimental): ${icon.lines.join(' / ')} (from ${icon.source})`] : []),
       ...(icon?.warnings ?? []).map((x) => `warning: ${x}`),
+      ...tabs.lines,
       '',
-      'open is for the main session (the one the user talks to). An agent started without an anchor does not run it:',
-      'it asks the session that started it (CHROME-SHARED ANCHOR REQUEST, chrome-shared-default skill).',
-      '',
-      'Put this line into the prompt of every agent that may use the browser:',
+      ...(program
+        ? ['Put this line into the prompt of every agent that works in this window:']
+        : ['open is for the main session (the one the user talks to). An agent started without an anchor does not run it:',
+          'it asks the session that started it (CHROME-SHARED ANCHOR REQUEST, chrome-shared-default skill).',
+          '',
+          'Put this line into the prompt of every agent that may use the browser:']),
       `  chrome-shared anchor: ${a.id}`,
     ]);
     return 0;
   }
   if (cmd === 'list') {
-    let list = await W.anchors(d);
+    let list = await W.anchors(d, { foreign });
     if (!opt.all) list = list.filter((a) => a.session === session.id);
+    if (opt.owner) list = list.filter((a) => a.owner === opt.owner);
     const rows = [];
     for (const a of list) {
       const win = { anchor: a, window_id: await d.windowOf(a.target_id).catch(() => null) };
-      rows.push({ ...a, tabs: (await W.windowTabs(d, win)).length - 1 });
+      rows.push({ ...a, window_id: win.window_id, tabs: (await W.windowTabs(d, win)).length - 1 });
     }
     print(rows, rows.length
-      ? rows.map((r) => `${describe(r)}; ${r.tabs} tab(s) besides the anchor${r.tab ? ` [${r.tab}]` : ''}`)
-      : [opt.all ? 'no anchored windows are open' : 'this session has no anchored window open (chrome-shared-window open)']);
+      ? rows.map((r) => `${W.describeAnchor(r)}; ${r.tabs} tab(s) besides the anchor${r.tab ? ` [${r.tab}]` : ''}`)
+      : [opt.all ? `no anchored windows${opt.owner ? ` of ${opt.owner}` : ''} are open` : `this session has no anchored window${opt.owner ? ` of ${opt.owner}` : ''} open (chrome-shared-window open)`]);
     return 0;
   }
   const win = await needWindow();
@@ -213,18 +294,14 @@ async function run() {
   if (cmd === 'tabs') {
     const tabs = await W.windowTabs(d, win);
     print({ anchor: win.anchor, tabs }, [
-      `window of ${describe(win.anchor)}`,
+      `window of ${W.describeAnchor(win.anchor)}`,
       ...tabs.map((t) => `${t.tab != null ? `[${t.tab}]` : '-'} | ${t.url}${t.anchor ? ' | (anchor — do not touch)' : ` | ${t.title}`}${t.tab == null ? ` | target ${t.target_id}` : ''}`),
     ]);
     return 0;
   }
   if (cmd === 'tab') {
-    const out = [];
-    for (const u of opt.urls) out.push(await W.openTab(d, win, u));
-    print({ anchor: win.anchor.id, tabs: out }, [
-      ...out.map((t) => `${t.tab != null ? `[${t.tab}]` : '-'} | ${t.url}${t.error ? ` | error: ${t.error} — the tab was closed again; nothing is open for this URL` : ''}${t.tab == null && t.target_id ? ` | target ${t.target_id}` : ''}`),
-      ...out.flatMap((t) => t.warnings.map((x) => `warning: ${x}`)),
-    ]);
+    const r = await openTabs(win, opt.urls);
+    print({ anchor: win.anchor.id, tabs: r.out }, r.lines);
     return 0;
   }
   if (cmd === 'close-tab') {
@@ -236,9 +313,15 @@ async function run() {
     return r.refused.length ? 4 : 0;
   }
   if (cmd === 'close') {
-    const r = await W.closeWindow(d, win, { keep: opt.keep });
+    if (win.anchor.foreign) {
+      console.error(`chrome-shared-window: the window ${win.anchor.id} belongs to ${win.anchor.owner} (a foreign anchor declared in the config) — its owner closes it. Close your own tabs in it with close-tab.`);
+      return 2;
+    }
+    const r = await W.closeWindow(d, win, { keep: opt.keep, ifEmpty: !!opt.ifEmpty });
     if (r.anchor_closed) r.icon_files_removed = removeWindowIcon({ port, anchorId: win.anchor.id });
-    print(r, [
+    print(r, opt.ifEmpty && !r.anchor_closed ? [
+      `kept the window ${win.anchor.id} — still open in it: ${r.left.map((x) => (x.tab != null ? `[${x.tab}]` : x.url)).join(' ')}`,
+    ] : [
       `closed ${r.closed.length} tab(s)${r.anchor_closed ? ' and the anchor — the window is gone' : ''}`,
       ...r.kept.map((k) => `kept [${k.tab}] ${k.url}`),
       ...(r.kept.length ? [`the anchor ${win.anchor.id} stays with the kept tabs; close them later with: chrome-shared-window close --anchor ${win.anchor.id}`] : []),

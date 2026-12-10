@@ -2,9 +2,10 @@
 <!--
   SPDX-License-Identifier: GPL-3.0-only
   chrome-shared window anchor. The first tab of a window that one Claude Code session (and its
-  agents) works in. It holds the window open while they work, and the plugin's script
-  (chrome-shared-window) finds the window again by this page's URL: the query string carries the
-  anchor id, the mode, and the session that opened the window. Nothing here is sent anywhere —
+  agents) works in, or that a program (plugin) ordered for its own agents. It holds the window open
+  while they work, and the plugin's script (chrome-shared-window) finds the window again by this
+  page's URL: the query string carries the anchor id, the mode, the owner and role of a program's
+  window, and the session that opened the window. Nothing here is sent anywhere —
   the page only shows its own query string.
 -->
 <html lang="en">
@@ -41,6 +42,9 @@
     <table id="info">
   <tr><th>Anchor</th><td id="anchor">-</td></tr>
   <tr><th>Mode</th><td id="mode">-</td></tr>
+  <tr class="prog" hidden><th>Program</th><td id="owner">-</td></tr>
+  <tr class="prog" hidden><th>Purpose</th><td id="role">-</td></tr>
+  <tr class="prog" hidden><th>Shared by</th><td id="scope">-</td></tr>
   <tr><th>Session name</th><td id="name">-</td></tr>
   <tr><th>Session id</th><td id="session">-</td></tr>
   <tr><th>Claude process (PID)</th><td id="pid">-</td></tr>
@@ -60,7 +64,21 @@
     ? 'isolated — a browser context of its own, without any logins (not even those of this browser)'
     : 'shared — the chrome-shared profile (not your everyday Chrome) with the logins made in it, a window of its own';
   const who = q.get('name') || (q.get('session') || '').slice(0, 8) || 'a Claude session';
-  document.title = `chrome-shared window ${q.get('anchor') || ''} — ${who}`;
+  const owner = q.get('owner');
+  if (owner) {
+    // A window a program (plugin) ordered for its own work.
+    for (const r of document.querySelectorAll('tr.prog')) r.hidden = false;
+    document.getElementById('owner').textContent = owner;
+    document.getElementById('role').textContent = [q.get('role'), q.get('wname')].filter(Boolean).join(' — ') || '-';
+    document.getElementById('scope').textContent = q.get('scope') === 'browser'
+      ? 'every Claude session (one window of this program for the whole browser)'
+      : 'the session that opened it, and its agents';
+    document.querySelector('h1').textContent = `${owner} agents work in this window`;
+    document.querySelector('p.lead').textContent = 'Do not close this tab while they work: it marks the window as theirs. The program closes it when the work is done.';
+    document.title = `chrome-shared window ${q.get('anchor') || ''} — ${owner}`;
+  } else {
+    document.title = `chrome-shared window ${q.get('anchor') || ''} — ${who}`;
+  }
 </script>
 </body>
 </html>

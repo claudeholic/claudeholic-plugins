@@ -1,6 +1,6 @@
 ---
 name: chrome-shared-domyslnie
-description: "MANDATORY before using any Chrome MCP. Usage rules for the shared Chrome MCP: one browser for all sessions; by default a window per session via isolatedContext; when the config turns anchors on, one anchored window per session shared by all its agents (agents without an anchor ask their session for one); file downloads. Some sites block Chrome launched with automation flags (CAPTCHA, anti-bot) — this plugin's browser avoids that. DO NOT use any other Chrome automation without reading this skill first."
+description: "MANDATORY before using any Chrome MCP. Usage rules for the shared Chrome MCP: one browser for all sessions; by default a window per session via isolatedContext; when the config turns anchors on, one anchored window per session shared by all its agents (agents without an anchor ask their session for one); windows that programs (plugins such as CREK) order with an anchor of their own, in any mode; file downloads. Some sites block Chrome launched with automation flags (CAPTCHA, anti-bot) — this plugin's browser avoids that. DO NOT use any other Chrome automation without reading this skill first."
 ---
 
 # Chrome MCP — shared browser
@@ -30,8 +30,9 @@ config (`chrome-shared.config.json`, `window.mode`) says which one applies.
 
 ### Which rules apply
 
-- **Your task contains a line `chrome-shared anchor: <ID>`** → anchored windows are on: follow
-  "When anchors are on".
+- **Your task contains a line `chrome-shared anchor: <ID>`** → anchored windows are on for you,
+  whatever the config says: follow "When anchors are on". (The window may be a program's — see
+  "Windows of programs" below.)
 - **Otherwise run `chrome-shared-config`** (in this plugin's `bin/`, on `PATH`; Bash) and read the
   line `anchored session windows: ON` / `OFF`:
   - **OFF** (`window.mode: off`, the default) → follow "When anchors are off". Nothing about
@@ -110,6 +111,8 @@ questions:
 
    It prints `[N] | URL` (one line per `--url`), the tab opened in the background, already loaded.
    An `error:` line means the page could not load; that tab is closed again — nothing to clean up.
+   A local file (e.g. a PDF to show the user): `--file /abs/path`. A tab of a script's own, left
+   blank: `--url about:blank` (no `[N]`; take its target id from `--json`).
 4. **Get its `pageId`:** call `list_pages` and take the line whose title starts with `[N] ` — the
    number before the colon is the `pageId` (e.g. `44: [1324] Example Domain` → `pageId` 44). Pass
    that `pageId` explicitly to every tool call. When the script warned that the title has no `[N]`
@@ -134,7 +137,9 @@ questions:
 8. `chrome-shared-window tabs --anchor <ID>` lists your window's tabs (`[N]`, URL, title) when you
    need to check what is open. Never close the anchor, other agents' tabs or the window (`close`).
 9. `no window with anchor <ID> is open` (exit 3) → the window was closed or the browser restarted.
-   Stop and send the request from step 2 again. Do not open a window yourself.
+   Stop and send the request from step 2 again. Do not open a window yourself. **Exception — a
+   program's window** (see "Windows of programs"): when your task gives you that program's own
+   command to reopen its window, run it once and try again; only if that fails, send the request.
 
 #### If you are the main session
 
@@ -186,6 +191,40 @@ questions:
    user which `[N]` you left open. Windows of other sessions (`list --all`, with their session
    name and directory) are not yours to close — tell the user about them instead.
 
+### Windows of programs (plugins)
+
+A program — a plugin such as CREK — may need windows of its own: one for every session (CREK's
+work window, where its forms run), one per job (a scan). It does not build them itself: it
+**orders** them from chrome-shared, and they get the same anchor tab as a session's window, with
+the program's name and purpose on it:
+
+```bash
+chrome-shared-window open --owner crek --role work --scope browser --shared
+chrome-shared-window open --owner crek --role scan --name 20261210-2130 --scope browser --isolated
+```
+
+- The id is fixed: `<owner>-<role>[-<name>]` (`crek-work`, `crek-scan-20261210-2130`; with
+  `--scope session`, the default, `-s<8 characters of the session id>` is added). Ordering again
+  returns the same window; after a browser restart the same order opens it anew under the same id.
+- `--scope browser` — one window for every session (whoever orders it first opens it);
+  `--scope session` — the ordering session's own.
+- **Independent of `window.mode`**: it works with anchors off too. `window.mode` is only about
+  a session's own window.
+- The program hands its agents the usual line `chrome-shared anchor: <ID>`. For them nothing
+  differs: tabs with `tab`, `close-tab`, the rules of "If you are an agent".
+- `--url` / `--file` on `open` open tabs in the window at once; `close --if-empty` closes the
+  window only when nothing but its anchor is left in it (otherwise it names what is there).
+- An order never takes another owner's window: owners have their own ids. `list --all` shows
+  every window with its owner (`list --all --owner crek`: CREK's only).
+- Windows opened by CREK before it ordered them here (its pages `crek-work-anchor.html`,
+  `crek-anchor.html?scan=…`) count as `crek-work` / `crek-scan-<name>` until they are closed.
+
+**Foreign anchors** — a program that keeps anchor pages of its own (not ordered here) can be
+declared in the config (`anchors.foreign`, below). Then `chrome-shared-window` finds its windows
+(`<owner>-<id>`), lists them and opens tabs in them, and an agent given such an id works there as
+in any anchored window. chrome-shared never opens or closes such a window (`close` refuses):
+that stays with its owner.
+
 ### The config — chrome-shared.config.json
 
 `window.mode` decides the rules (and the mode of the window `chrome-shared-window open` opens):
@@ -214,8 +253,24 @@ turns anchors on. Example:
 ```
 
 With anchors off, `chrome-shared-window open` refuses (exit 2) unless given `--shared` /
-`--isolated`. A file with errors stops `open` (exit 2) with the reason — fix it, or pass
-`--shared` / `--isolated` for this once.
+`--isolated` (a program's window, `open --owner`, is never refused). A file with errors stops
+`open` (exit 2) with the reason — fix it, or pass `--shared` / `--isolated` for this once.
+
+Foreign anchors (another program's own anchor pages) are declared in `anchors.foreign`; the lists
+of the user file and the project file add up:
+
+```json
+{
+  "anchors": {
+    "foreign": [
+      { "owner": "myapp", "url_contains": "myapp-anchor.html", "id_param": "win" }
+    ]
+  }
+}
+```
+
+A tab whose URL contains `myapp-anchor.html` is then the anchor of a window of `myapp`, with the
+id `myapp-<value of ?win=>` (without `id_param`: one window, id `myapp`).
 
 ### Always
 

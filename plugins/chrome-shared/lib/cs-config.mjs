@@ -19,6 +19,13 @@
  * the chrome-shared profile (its own, not the user's everyday Chrome) with the logins made in it;
  * "isolated" — the same in a browser context of its own, without any logins.
  *
+ * anchors.foreign (1.9.0): the anchor pages of other programs to be treated as window anchors
+ * (compatibility with a program that keeps anchors of its own): chrome-shared-window finds such a
+ * window, lists it and opens tabs in it, and an agent given its id (`chrome-shared anchor: <owner>-<id>`)
+ * works there; opening and closing that window stays with its owner. The lists of the two files add
+ * up (the same owner and id_param in both: the project's entry). Programs that order their windows
+ * here (`chrome-shared-window open --owner …`) need no entry.
+ *
  * experimental.window_icon (1.9.0, EXPERIMENTAL, off by default): a taskbar icon of its own for each
  * anchored window — the Chrome logo with a short text (from the session's name, the directory's
  * name or the config); see lib/cs-window-icon.mjs. Its fields merge leaf by leaf like the rest
@@ -56,6 +63,7 @@ export const DESKTOP_LIMITS = Object.freeze({ number: [1, 100], name_chars: 60 }
 export const DESKTOP_IF_MISSING = ['stay', 'last'];
 export const DEFAULTS = Object.freeze({
   window: Object.freeze({ mode: 'off' }),
+  anchors: Object.freeze({ foreign: Object.freeze([]) }),
   experimental: Object.freeze({
     window_icon: Object.freeze({
       enabled: false,
@@ -84,6 +92,7 @@ const isInt = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
  */
 const LEAVES = {
   'window.mode': (v) => (MODES.includes(v) ? null : `expected one of ${MODES.map((m) => `"${m}"`).join(', ')}`),
+  'anchors.foreign': (v) => { const p = checkForeign(v); return p.length ? p.join('; ') : null; },
   'experimental.window_icon.enabled': (v) => (typeof v === 'boolean' ? null : 'expected true or false'),
   'experimental.window_icon.source': (v) => (ICON_SOURCES.includes(v) ? null : `expected one of ${ICON_SOURCES.map((m) => `"${m}"`).join(', ')}`),
   'experimental.window_icon.session_name.words': (v) => (isInt(v, ICON_LIMITS.words) ? null : `expected a whole number ${ICON_LIMITS.words.join('–')}`),
@@ -107,8 +116,9 @@ const LEAVES = {
   'experimental.window_desktop.if_missing': (v) => (DESKTOP_IF_MISSING.includes(v) ? null : `expected one of ${DESKTOP_IF_MISSING.map((m) => `"${m}"`).join(', ')}`),
 };
 const OBJECTS = {
-  '': ['$schema', 'version', 'chrome_shared_version', 'window', 'experimental'],
+  '': ['$schema', 'version', 'chrome_shared_version', 'window', 'anchors', 'experimental'],
   window: ['mode'],
+  anchors: ['foreign'],
   experimental: ['window_icon', 'window_desktop'],
   'experimental.window_icon': ['enabled', 'source', 'session_name', 'directory', 'text'],
   'experimental.window_icon.session_name': ['words', 'max_chars'],
@@ -116,6 +126,42 @@ const OBJECTS = {
   'experimental.window_desktop': ['enabled', 'desktop', 'if_missing'],
 };
 export const SETTING_PATHS = Object.keys(LEAVES);
+
+/**
+ * anchors.foreign (1.9.0): the anchor pages of other programs that chrome-shared should treat as
+ * window anchors — each {owner, url_contains, id_param?}. A page whose URL contains `url_contains`
+ * is the anchor of a window of `owner`; its id is `<owner>-<the value of id_param>` (no id_param:
+ * one window, id `<owner>`). Problems of the list, one line each; [] when it is fine.
+ */
+export const FOREIGN_FIELDS = ['owner', 'url_contains', 'id_param'];
+export const FOREIGN_LIMITS = Object.freeze({ entries: 20, url_contains: [3, 200], id_param: 40 });
+export function checkForeign(v) {
+  if (!Array.isArray(v)) return ['expected a list of {owner, url_contains, id_param}'];
+  const out = [];
+  if (v.length > FOREIGN_LIMITS.entries) out.push(`at most ${FOREIGN_LIMITS.entries} entries`);
+  const seen = new Set();
+  v.forEach((e, i) => {
+    const at = `[${i}]`;
+    if (!e || typeof e !== 'object' || Array.isArray(e)) { out.push(`${at} must be an object`); return; }
+    for (const k of Object.keys(e)) if (!FOREIGN_FIELDS.includes(k)) out.push(`${at}.${k} is not a field (owner, url_contains, id_param)`);
+    if (typeof e.owner !== 'string' || !/^[a-z][a-z0-9]{1,23}$/.test(e.owner) || e.owner === 'session') {
+      out.push(`${at}.owner is ${JSON.stringify(e.owner)} — expected 2–24 lowercase letters and digits, starting with a letter, not "session"`);
+    }
+    const [lo, hi] = FOREIGN_LIMITS.url_contains;
+    if (typeof e.url_contains !== 'string' || e.url_contains.length < lo || e.url_contains.length > hi) {
+      out.push(`${at}.url_contains is ${JSON.stringify(e.url_contains)} — expected a piece of the anchor page's URL, ${lo}–${hi} characters`);
+    } else if (e.url_contains.includes('chrome-shared-anchor.html')) {
+      out.push(`${at}.url_contains matches chrome-shared's own anchor page — those are recognized already`);
+    }
+    if (e.id_param !== undefined && (typeof e.id_param !== 'string' || !new RegExp(`^[A-Za-z0-9_-]{1,${FOREIGN_LIMITS.id_param}}$`).test(e.id_param))) {
+      out.push(`${at}.id_param is ${JSON.stringify(e.id_param)} — expected the name of a query parameter (letters, digits, - and _)`);
+    }
+    const key = `${e.owner}|${e.id_param ?? ''}`;
+    if (typeof e.owner === 'string' && seen.has(key)) out.push(`${at}: another entry has the same owner${e.id_param ? ' and id_param' : ''} — their ids would collide`);
+    seen.add(key);
+  });
+  return out;
+}
 
 const getPath = (obj, path) => path.split('.').reduce((o, k) => (o && typeof o === 'object' && !Array.isArray(o) ? o[k] : undefined), obj);
 function setPath(obj, path, value) {
@@ -263,7 +309,18 @@ export function loadConfig({ cwd = process.cwd(), sessionCwd = null, env = proce
     if (src.errors.length) { errors.push(...src.errors.map((e) => `${src.level} config ${src.path}: ${e}`)); continue; }
     for (const p of SETTING_PATHS) {
       const v = getPath(src.data, p);
-      if (v !== undefined) { setPath(settings, p, Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x.trim() : x)) : typeof v === 'string' ? v.trim() : v); origin[p] = src.level; }
+      if (v === undefined) continue;
+      if (p === 'anchors.foreign') {
+        // Declarations add up: the project's entries join the user's; the same owner and id_param
+        // in both files — the project's entry wins.
+        const key = (e) => `${e.owner}|${e.id_param ?? ''}`;
+        const mine = new Set(v.map(key));
+        settings.anchors.foreign = [...settings.anchors.foreign.filter((e) => !mine.has(key(e))), ...v.map((e) => ({ ...e }))];
+        origin[p] = src.level;
+        continue;
+      }
+      setPath(settings, p, Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x.trim() : x)) : typeof v === 'string' ? v.trim() : v);
+      origin[p] = src.level;
     }
   }
   if (flags.mode) { settings.window.mode = flags.mode; origin['window.mode'] = 'flag'; }

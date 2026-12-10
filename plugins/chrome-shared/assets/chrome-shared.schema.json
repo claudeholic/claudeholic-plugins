@@ -38,6 +38,48 @@
         }
       }
     },
+    "anchors": {
+      "type": "object",
+      "description": "Window anchors of other programs (1.9.0). Programs that order their windows from chrome-shared (chrome-shared-window open --owner <program> --role <role>) need nothing here. This is for a program that keeps anchor pages of its own: declared here, its windows are found, listed and get tabs through chrome-shared-window, and an agent given the line `chrome-shared anchor: <id>` of such a window works in it. chrome-shared never opens or closes such a window: that stays with its owner.",
+      "additionalProperties": false,
+      "properties": {
+        "foreign": {
+          "type": "array",
+          "default": [],
+          "maxItems": 20,
+          "description": "The foreign anchor pages. A page (a tab) whose URL contains url_contains is the anchor of a window of owner; its anchor id is <owner>-<value of the query parameter id_param> (without id_param: one window, id <owner>). Its mode (shared or isolated) is read from the browser context the tab is in. The lists of the user file and the project file add up; the same owner and id_param in both — the project's entry wins.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "owner",
+              "url_contains"
+            ],
+            "properties": {
+              "owner": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]{1,23}$",
+                "not": {
+                  "const": "session"
+                },
+                "description": "The program the windows belong to: 2–24 lowercase letters and digits. It starts the anchor ids and shows in chrome-shared-window list."
+              },
+              "url_contains": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 200,
+                "description": "A piece of the anchor page's URL that only its anchor pages have, e.g. its file name (myapp-anchor.html)."
+              },
+              "id_param": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,40}$",
+                "description": "The query parameter of the anchor page's URL that holds the window's own id (letters, digits, - and _). Without it the program has one window."
+              }
+            }
+          }
+        }
+      }
+    },
     "experimental": {
       "type": "object",
       "description": "Experimental modules: off by default, may change or go away in a later version. Each one is turned on in the config.",

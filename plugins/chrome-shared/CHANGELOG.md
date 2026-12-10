@@ -2,8 +2,44 @@
 
 ## 1.9.0 — 2026-12-10
 
-Experimental: a taskbar icon of its own for each session window, and a virtual desktop for new
-session windows. Both off by default.
+Windows that programs order, and foreign anchors. Experimental: a taskbar icon of its own for
+each session window, and a virtual desktop for new session windows. Both off by default.
+
+- **Programs order their windows here** — chrome-shared is the one place that opens windows with
+  an anchor. `chrome-shared-window open --owner <program> --role <role> [--name <name>] [--scope
+  session|browser] [--shared|--isolated]`: the window of that owner, role, name and scope — the one
+  already open, or a new one (behind the user's window, like every anchored window). Its anchor id
+  is fixed, `<owner>-<role>[-<name>]` (`-s<session short>` added for scope `session`), so the same
+  order finds the same window, after a browser restart too. Scope `browser`: one window for every
+  session (CREK's work window); `session` (the default): the ordering session's own. **Independent
+  of `window.mode`** — it works with anchors off; the mode is only the default of a session's own
+  window. The program hands its agents the usual `chrome-shared anchor: <ID>`. CREK 1.14 is the
+  first to use it (`crek-work`, `crek-scan-YYYYMMDD-HHMM`).
+- **The anchor page** shows, for a program's window, the program, its purpose and who shares it;
+  title `chrome-shared window <ID> — <program>`. Session windows look as before.
+- **One lock and one overview** for every owner: `list --all` shows each window with its owner
+  (`--owner P` filters); an order never takes another owner's window, and a fixed id held by
+  another window is refused.
+- **CREK's own anchors from before 1.14** (`crek-work-anchor.html`, `crek-anchor.html?scan=…`) are
+  read as `crek-work` / `crek-scan-<name>`, so windows open across the update keep working; they
+  are never created.
+- **Foreign anchors** (compatibility with a program that keeps anchor pages of its own): declared
+  in the config, `anchors.foreign: [{owner, url_contains, id_param}]` — a tab whose URL contains
+  `url_contains` is the anchor of a window of `owner`, id `<owner>-<value of id_param>` (none: one
+  window, id `<owner>`); its mode is read from its browser context. `tab`, `tabs`, `close-tab` and
+  `list` work on it, and an agent given its id works there; `close` refuses — its owner closes it.
+  The lists of the user file and the project file add up (the same owner and id_param: the
+  project's). `chrome-shared-config` lists them. Every command now reads the config (a broken file
+  only drops the foreign anchors, with a warning; `open` of a session window still stops on it).
+- **`tab --file PATH`** (a local file, e.g. a PDF to show the user) and **`tab --url about:blank`**
+  (a script's own tab, no `[N]`); `open` takes `--url` / `--file` too, for tabs in the window at once.
+- **`close --if-empty`**: closes the window only when nothing but its anchor is left; otherwise it
+  closes nothing and names what is there.
+- **Agents** (`chrome-shared-default` skill): a line `chrome-shared anchor: <ID>` counts whatever
+  the config says; for a program's window that is gone (exit 3), an agent runs the program's own
+  reopen command when its task gives one, and asks only if that fails. New section *Windows of
+  programs*.
+- Anchor ids: up to 128 characters (letters, digits, `-`, `_`).
 
 - **`experimental.window_icon`** in the config (user and project file, merged field by field):
   `enabled` (default `false`), `source` — `session_name` (the first `session_name.words` words of

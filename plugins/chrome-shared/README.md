@@ -7,6 +7,7 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 - **Multi-session** — many Claude sessions on one Chrome, with a profile of its own (`~/.cache/chrome-devtools-mcp/chrome-shared-profile`, separate from your everyday Chrome) and the logins made in it, shared by all sessions.
 - **A window per session** — by default every session opens its pages in an `isolatedContext` window of its own, and logged-in sites as tabs in the shared main window (as before 1.8.0).
 - **Anchored session windows** (1.8.0, **off by default** since 1.8.1) — turned on in the config: each Claude session works in a window of its own, shared by all of its agents and marked by an *anchor* tab that says which session opened it. In the chrome-shared profile with its logins (`shared`) or isolated (no logins at all), set per user or per project. See *Session windows* below.
+- **Windows of programs and foreign anchors** (1.9.0) — a plugin (e.g. CREK) orders a window with an anchor of its own (`chrome-shared-window open --owner …`), in any `window.mode`; another program's own anchor pages can be declared in the config and are then used like chrome-shared's. See *Windows of programs* below.
 - **Window icon** (1.9.0, **experimental, off by default**) — turned on in the config: each session window gets a taskbar icon of its own (with or without anchors), the Chrome logo with a short text (from the session's name, the directory's name or the config). KDE Plasma on X11 only so far; elsewhere it does nothing. See *Window icon (experimental)* below.
 - **Window desktop** (1.9.0, **experimental, off by default**) — turned on in the config: each new session window is moved to one virtual desktop (workspace), chosen by number, name, `last` or `last-N`, so that the sessions' browser windows do not land on the desktop you work on. X11 window managers with standard virtual desktops (tested on KDE Plasma on X11); elsewhere it does nothing. See *Window desktop (experimental)* below.
 - **Lazy launch** — Chrome starts on the first browser-tool call, not at session start. Sessions that never touch the browser never start it.
@@ -80,6 +81,45 @@ of such a project, also for subagents that never use the browser. With anchors o
 or with a config error it prints nothing. It is **context only — it blocks nothing**, never writes
 a file, and takes about 20 ms.
 
+## Windows of programs (1.9.0)
+
+chrome-shared is the one place that opens windows with an anchor. A program — a plugin such as
+CREK — that needs windows of its own for its agents **orders** them instead of building them:
+
+```bash
+chrome-shared-window open --owner crek --role work --scope browser --shared
+chrome-shared-window open --owner crek --role scan --name 20261210-2130 --scope browser --isolated
+```
+
+- The window gets chrome-shared's anchor page with the program's name, the window's purpose and
+  who shares it, and a **fixed anchor id**: `<owner>-<role>[-<name>]` (`crek-work`,
+  `crek-scan-20261210-2130`; with `--scope session`, the default, `-s<8 characters of the session
+  id>` is added). Ordering again returns the same window; after a browser restart the same order
+  opens it anew under the same id.
+- `--scope browser`: one window for every session; `--scope session`: the ordering session's own.
+- **It does not depend on `window.mode`**: a program gets its window with anchors off too.
+- The program gives its agents the usual line `chrome-shared anchor: <ID>`; for them nothing
+  differs (`tab`, `tabs`, `close-tab`). `open --url/--file` opens tabs at once, `close --if-empty`
+  closes the window only when nothing but its anchor is left.
+- Owners do not clash: each has its own ids, one lock covers every order, `list --all` shows each
+  window with its owner (`--owner` filters), and an order never takes another owner's window.
+- CREK's own anchor pages from before CREK 1.14 count as `crek-work` / `crek-scan-<name>` until
+  they are closed.
+
+**Foreign anchors.** A program that keeps anchor pages of its own (one that does not order its
+windows here) can be declared in the config, `anchors.foreign`:
+
+```json
+{ "anchors": { "foreign": [ { "owner": "myapp", "url_contains": "myapp-anchor.html", "id_param": "win" } ] } }
+```
+
+A tab whose URL contains `myapp-anchor.html` is then the anchor of a window of `myapp`, id
+`myapp-<value of ?win=>` (without `id_param`: one window, id `myapp`); its mode comes from the
+browser context the tab is in. `chrome-shared-window` lists it, opens and closes tabs in it, and
+an agent given that id works there; `close` refuses — opening and closing such a window stays with
+its owner. The lists of the user file and the project file add up (the same `owner` and `id_param`
+in both: the project's entry).
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -115,7 +155,7 @@ Since 1.8.0 the window mode is set in `chrome-shared.config.json` (format: `asse
 }
 ```
 
-`version` is the format version, `chrome_shared_version` the plugin version the file was written for. Since 1.9.0 the format also has `experimental.window_icon` and `experimental.window_desktop` (see *Window icon (experimental)* and *Window desktop (experimental)*). `window.mode`: `off` (default when no file sets it — no anchors), `shared` or `isolated`. The effective setting is built field by field: defaults, then the user file, then the project file, then a command-line flag (`chrome-shared-window open --shared` / `--isolated`). A file with errors is reported and not used (`open` stops with exit 2 unless a flag is given). `chrome-shared-config` shows the effective setting and checks both files; `chrome-shared-config init --user|--project [--mode shared|isolated]` creates one.
+`version` is the format version, `chrome_shared_version` the plugin version the file was written for. Since 1.9.0 the format also has `anchors.foreign` (see *Windows of programs*), `experimental.window_icon` and `experimental.window_desktop` (see *Window icon (experimental)* and *Window desktop (experimental)*). `window.mode`: `off` (default when no file sets it — no anchors), `shared` or `isolated`. The effective setting is built field by field: defaults, then the user file, then the project file, then a command-line flag (`chrome-shared-window open --shared` / `--isolated`). A file with errors is reported and not used (`open` stops with exit 2 unless a flag is given). `chrome-shared-config` shows the effective setting and checks both files; `chrome-shared-config init --user|--project [--mode shared|isolated]` creates one.
 
 Example: the user file keeps the default (`off`, everything works as before 1.8.0 — CREK included), a project whose sessions run several browser agents at once has a file with `"mode": "shared"`, and a web app's test project one with `"mode": "isolated"`, so its test sessions never see the logins of the chrome-shared profile.
 

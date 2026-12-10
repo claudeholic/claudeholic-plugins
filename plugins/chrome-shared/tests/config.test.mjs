@@ -51,7 +51,7 @@ test('checkConfig: a good file, and every kind of problem', () => {
 
 test('the schema lists the same fields and modes as the checks', () => {
   const s = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
-  assert.deepEqual(Object.keys(s.properties).sort(), ['$schema', 'chrome_shared_version', 'experimental', 'version', 'window']);
+  assert.deepEqual(Object.keys(s.properties).sort(), ['$schema', 'anchors', 'chrome_shared_version', 'experimental', 'version', 'window']);
   // Every setting the code merges is in the schema, with the same default.
   for (const path of SETTING_PATHS) {
     const node = path.split('.').reduce((n, k) => n?.properties?.[k], s);
@@ -310,6 +310,77 @@ test('chrome-shared-window open with anchors off: refuses before touching the br
     assert.match(r.stderr, /no config yet — wrote/);
     assert.equal(JSON.parse(readFileSync(sb.env.CS_USER_CONFIG, 'utf8')).window.mode, 'off');
   } finally { sb.done(); }
+});
+
+test('chrome-shared-window open --owner works with anchors off: no refusal, it goes on to the browser', () => {
+  const sb = sandbox();
+  try {
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify(ok('off')));
+    const env = { ...process.env, ...sb.env, HOME: sb.home, CLAUDE_CODE_SESSION_ID: '11112222-aaaa-bbbb-cccc-ddddeeeeffff',
+      CLAUDE_PID: '', CS_CHROME_PORT: '1', CS_PROXY_PORT: '1' };
+    const r = spawnSync(process.execPath, [WINDOW, 'open', '--owner', 'crek', '--role', 'work', '--scope', 'browser'], { cwd: sb.proj, env, encoding: 'utf8' });
+    assert.equal(r.status, 1, r.stderr);
+    assert.doesNotMatch(r.stderr, /anchored session windows are off/);
+    assert.match(r.stderr, /did not answer \(ports 1\)/, 'only the ports it was told — never 9226 or 9227');
+    for (const [args, msg] of [
+      [['open', '--owner', 'crek'], /needs --role/],
+      [['open', '--owner', 'Crek', '--role', 'work'], /not an owner name/],
+      [['open', '--owner', 'session', '--role', 'work'], /not an owner name/],
+      [['open', '--owner', 'crek', '--role', 'work', '--new'], /--new is for a session/],
+      [['open', '--role', 'work'], /go with open --owner/],
+      [['open', '--owner', 'crek', '--role', 'work', '--scope', 'world'], /--scope is session or browser/],
+      [['close', '--anchor', 'crek-work', '--if-empty', '--keep', '3'], /--if-empty goes with close/],
+      [['tab', '--anchor', 'crek-work', '--url', 'javascript:alert(1)'], /refusing/],
+      [['tabs', '--anchor', 'crek-work', '--url', 'https://a.example/'], /takes no --url/],
+    ]) {
+      const u = spawnSync(process.execPath, [WINDOW, ...args], { cwd: sb.proj, env, encoding: 'utf8' });
+      assert.equal(u.status, 2, `${args.join(' ')}: ${u.stderr}`);
+      assert.match(u.stderr, msg, args.join(' '));
+    }
+  } finally { sb.done(); }
+});
+
+test('anchors.foreign: good entries pass; every kind of problem is an error', () => {
+  const f = (foreign) => checkConfig({ ...ok('off', '1.9.0'), anchors: { foreign } }, { plugin: '1.9.0' });
+  assert.deepEqual(f([{ owner: 'myapp', url_contains: 'myapp-anchor.html', id_param: 'win' }, { owner: 'other', url_contains: '/other/anchor' }]).errors, []);
+  assert.deepEqual(DEFAULTS.anchors.foreign, []);
+  for (const [entries, msg] of [
+    [{ owner: 'myapp' }, /expected a list/],
+    [[{ owner: 'session', url_contains: 'abc.html' }], /owner/],
+    [[{ owner: 'My-App', url_contains: 'abc.html' }], /owner/],
+    [[{ owner: 'myapp', url_contains: 'ab' }], /url_contains/],
+    [[{ owner: 'myapp', url_contains: 'chrome-shared-anchor.html' }], /chrome-shared's own/],
+    [[{ owner: 'myapp', url_contains: 'abc.html', id_param: 'a b' }], /id_param/],
+    [[{ owner: 'myapp', url_contains: 'abc.html', colour: 'red' }], /colour is not a field/],
+    [[{ owner: 'myapp', url_contains: 'abc.html' }, { owner: 'myapp', url_contains: 'def.html' }], /collide/],
+  ]) assert.match(f(entries).errors.join(), msg, JSON.stringify(entries));
+  assert.match(checkConfig({ ...ok('off'), anchors: { other: 1 } }).warnings.join(), /anchors.other is not a field/);
+});
+
+test('anchors.foreign: the user\'s and the project\'s lists add up; the same owner and id_param — the project wins', () => {
+  const sb = sandbox();
+  try {
+    writeFileSync(sb.env.CS_USER_CONFIG, JSON.stringify({ ...ok('off', '1.9.0'), anchors: { foreign: [
+      { owner: 'myapp', url_contains: 'old-anchor.html', id_param: 'win' }, { owner: 'tool', url_contains: 'tool-anchor.html' }] } }));
+    const none = loadConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.9.0' });
+    assert.equal(none.settings.anchors.foreign.length, 2);
+    assert.equal(none.origin['anchors.foreign'], 'user');
+    writeFileSync(join(sb.home, 'proj', PROJECT_FILE), JSON.stringify({ ...ok('shared', '1.9.0'), anchors: { foreign: [
+      { owner: 'myapp', url_contains: 'myapp-anchor.html', id_param: 'win' }, { owner: 'third', url_contains: 'third.html', id_param: 'w' }] } }));
+    const c = loadConfig({ cwd: sb.proj, env: sb.env, home: sb.home, plugin: '1.9.0' });
+    assert.deepEqual(c.settings.anchors.foreign.map((e) => `${e.owner}:${e.url_contains}`), ['tool:tool-anchor.html', 'myapp:myapp-anchor.html', 'third:third.html']);
+    assert.equal(c.origin['anchors.foreign'], 'project');
+    assert.equal(c.settings.window.mode, 'shared');
+  } finally { sb.done(); }
+});
+
+test('the schema describes anchors.foreign as the checks do', () => {
+  const s = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
+  const f = s.properties.anchors.properties.foreign;
+  assert.equal(f.maxItems, 20);
+  assert.deepEqual(Object.keys(f.items.properties).sort(), ['id_param', 'owner', 'url_contains']);
+  assert.deepEqual(f.items.required, ['owner', 'url_contains']);
+  assert.deepEqual([f.items.properties.url_contains.minLength, f.items.properties.url_contains.maxLength], [3, 200]);
 });
 
 test('the tests did not write the real user file', () => {

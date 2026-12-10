@@ -1,19 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
  * cs-window — anchored windows in the shared Chrome: one window per Claude session (by default),
- * shared by the session and all of its agents, found again by its anchor tab.
+ * shared by the session and all of its agents, found again by its anchor tab; and the windows
+ * other programs (plugins) order from chrome-shared for their own work.
  *
  * The ANCHOR is the first tab of the window: assets/chrome-shared-anchor.html with the window's
- * identity in the query string — the anchor id, the mode (shared / isolated), the role (main: the
- * session's default window; extra: another window the session asked for), the session's id, PID,
- * name and working directory, and when it was opened. The page shows these to the user, so anyone
- * looking at the window can tell which session opened it.
+ * identity in the query string — the anchor id, the mode (shared / isolated), the owner, the role,
+ * the session's id, PID, name and working directory, and when it was opened. The page shows these
+ * to the user, so anyone looking at the window can tell whose it is and which session opened it.
+ *
+ * Owners (1.9.0):
+ *   - `session` — a Claude session's own window (no `owner` in the URL: the anchors of 1.8.x are
+ *                 session windows). Role `main` (the session's default window) or `extra` (another
+ *                 window the session asked for). Id `<8 characters of the session id>-<n>`.
+ *   - a PROGRAM — a window a plugin ordered: `--owner crek --role work --scope browser`,
+ *                 `--owner crek --role scan --name 20261210-2130`. The owner, its role and the
+ *                 optional name say what the window is for; the scope says who shares it:
+ *                 `session` (the ordering session only) or `browser` (every session — CREK's one
+ *                 work window). Its id is fixed: `<owner>-<role>[-<name>][-s<session short>]`
+ *                 (`crek-work`, `crek-scan-20261210-2130`), so the same order finds the same window
+ *                 again — after a browser restart too, when it is opened anew under the same id.
+ *                 Program windows do not depend on the config's window.mode: a program that needs
+ *                 a window gets one with anchors off as well.
+ *   - LEGACY      — the anchor pages CREK opened itself before it ordered its windows here
+ *                 (crek-work-anchor.html, crek-anchor.html?scan=<name>): read as the program windows
+ *                 they are (`crek-work`, `crek-scan-<name without crek-scan->`), so a window open
+ *                 across the update keeps working. They are never created any more.
+ *   - FOREIGN     — anchors of another program declared in the config (anchors.foreign: the
+ *                 owner, a piece of the anchor page's URL and the query parameter with the window's
+ *                 id). chrome-shared only finds them and opens / lists / closes tabs in them; it
+ *                 never creates or closes such a window — that stays with its owner.
  *
  * A window is found by its anchor's URL among the browser's targets — never by a stored window id,
  * a pageId of the MCP engine or the name of an `isolatedContext`. That is what keeps it working
  * when the engine restarts after idling (the engine forgets its isolatedContext names; the anchor
  * tab stays in Chrome) and across processes (each script call, the session and every agent, finds
- * it the same way).
+ * it the same way). One lock (takeLock) covers "find the window, open it when there is none" for
+ * every owner.
  *
  * Modes:
  *   - shared   — the window is in the chrome-shared profile (its own, separate from the user's
@@ -38,6 +61,12 @@ export const ANCHOR_FILE = 'chrome-shared-anchor.html';
 const ASSETS = new URL('../assets/', import.meta.url);
 const EXTENSION_NAME = /^Tab Numbers/;
 
+export const SESSION_OWNER = 'session';
+export const SCOPES = ['session', 'browser'];
+// The anchor pages of CREK before 1.14 (assets/crek-window.mjs opened them itself).
+export const LEGACY_CREK_WORK = 'crek-work-anchor.html';
+export const LEGACY_CREK_SCAN = 'crek-anchor.html';
+
 // ---------------------------------------------------------------- pure helpers
 
 /** The [N] the plugin's extension puts in front of a tab title; null when there is none. */
@@ -47,18 +76,52 @@ export function tabNumber(title) {
   return m ? Number(m[1]) : null;
 }
 
-/** An anchor id: `<8 characters of the session id>-<n>`, or any short name of letters, digits, - and _. */
+/**
+ * An anchor id: `<8 characters of the session id>-<n>` for a session window, `<owner>-<role>…`
+ * for a program's; letters, digits, - and _ (they become file names of the window icon too).
+ */
 export function validAnchorId(id) {
-  return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(id);
+  return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/.test(id);
+}
+
+/** A program (owner) name: 2–24 lowercase letters and digits, starting with a letter; not `session`. */
+export function validOwner(owner) {
+  return typeof owner === 'string' && /^[a-z][a-z0-9]{1,23}$/.test(owner) && owner !== SESSION_OWNER;
+}
+
+/** A program's role for a window: 1–24 lowercase letters, digits and _, starting with a letter. */
+export function validRole(role) {
+  return typeof role === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(role);
+}
+
+/** A window's name within its owner and role: 1–80 letters, digits, - and _. */
+export function validName(name) {
+  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(name);
+}
+
+/** The fixed id of a program's window. */
+export function programAnchorId({ owner, role, name = null, scope = 'session', short = null }) {
+  return [owner, role, name, scope === 'session' ? `s${short}` : null].filter(Boolean).join('-');
+}
+
+/** A legacy CREK scan name → the name of its window here (`crek-scan-` is the id's own prefix). */
+export function crekScanName(scan) {
+  return String(scan ?? '').replace(/^crek-scan-/, '') || null;
 }
 
 /** The anchor page's URL for a window. */
-export function anchorUrl({ id, mode, role, session, opened = new Date().toISOString() }, assets = ASSETS) {
+export function anchorUrl({ id, mode, role, session, owner = SESSION_OWNER, name = null, scope = null,
+  opened = new Date().toISOString() }, assets = ASSETS) {
   const u = new URL(ANCHOR_FILE, assets);
   const q = u.searchParams;
   q.set('anchor', id);
   q.set('mode', mode);
+  if (owner !== SESSION_OWNER) q.set('owner', owner);
   q.set('role', role);
+  if (owner !== SESSION_OWNER) {
+    if (name) q.set('wname', name);
+    q.set('scope', scope ?? 'session');
+  }
   q.set('session', session.id ?? '');
   if (session.pid) q.set('pid', String(session.pid));
   if (session.name) q.set('name', session.name);
@@ -71,29 +134,71 @@ function fileName(url) {
   try { const u = new URL(url); return u.protocol === 'file:' ? u.pathname.split('/').pop() : null; } catch { return null; }
 }
 
+const base = (t, fields) => ({
+  session: null, pid: null, name: null, cwd: null, opened: null, wname: null, scope: null, legacy: null, foreign: false,
+  ...fields,
+  target_id: t.target_id,
+  context_id: t.context_id ?? null,
+  tab: tabNumber(t.title),
+});
+
 /**
- * The window identity a target carries when it is an anchor tab; null otherwise. Matched by the
- * file name, not the path: the plugin's path changes with every version, an older anchor still counts.
+ * The window identity a target carries when it is an anchor tab; null otherwise. chrome-shared's
+ * own anchors are matched by the file name, not the path: the plugin's path changes with every
+ * version, an older anchor still counts. `foreign`: the config's anchors.foreign declarations.
  */
-export function parseAnchor(t) {
-  if (t?.type !== 'page' || fileName(t.url) !== ANCHOR_FILE) return null;
+export function parseAnchor(t, { foreign = [] } = {}) {
+  if (t?.type !== 'page') return null;
+  const file = fileName(t.url);
   let q;
   try { q = new URL(t.url).searchParams; } catch { return null; }
-  const id = q.get('anchor');
-  if (!validAnchorId(id)) return null;
-  return {
-    id,
-    mode: q.get('mode') === 'isolated' ? 'isolated' : 'shared',
-    role: q.get('role') === 'main' ? 'main' : 'extra',
-    session: q.get('session') || null,
-    pid: q.get('pid') ? Number(q.get('pid')) : null,
-    name: q.get('name') || null,
-    cwd: q.get('cwd') || null,
-    opened: q.get('opened') || null,
-    target_id: t.target_id,
-    context_id: t.context_id ?? null,
-    tab: tabNumber(t.title),
-  };
+  if (file === ANCHOR_FILE) {
+    const id = q.get('anchor');
+    if (!validAnchorId(id)) return null;
+    const owner = q.get('owner');
+    const program = validOwner(owner);
+    if (owner && !program) return null;
+    let role;
+    if (program) {
+      role = q.get('role');
+      if (!validRole(role)) return null;
+    } else role = q.get('role') === 'main' ? 'main' : 'extra';
+    return base(t, {
+      id,
+      mode: q.get('mode') === 'isolated' ? 'isolated' : 'shared',
+      owner: program ? owner : SESSION_OWNER,
+      role,
+      wname: program && validName(q.get('wname')) ? q.get('wname') : null,
+      scope: program ? (q.get('scope') === 'browser' ? 'browser' : 'session') : null,
+      session: q.get('session') || null,
+      pid: q.get('pid') ? Number(q.get('pid')) : null,
+      name: q.get('name') || null,
+      cwd: q.get('cwd') || null,
+      opened: q.get('opened') || null,
+    });
+  }
+  if (file === LEGACY_CREK_WORK) {
+    return base(t, { id: 'crek-work', mode: 'shared', owner: 'crek', role: 'work', scope: 'browser', legacy: 'crek' });
+  }
+  if (file === LEGACY_CREK_SCAN) {
+    const name = crekScanName(q.get('scan'));
+    if (!validName(name)) return null;
+    return base(t, { id: `crek-scan-${name}`, mode: 'isolated', owner: 'crek', role: 'scan', wname: name, scope: 'browser', legacy: 'crek' });
+  }
+  for (const f of foreign) {
+    if (!f?.url_contains || !String(t.url).includes(f.url_contains)) continue;
+    let id = f.owner;
+    let wname = null;
+    if (f.id_param) {
+      wname = q.get(f.id_param);
+      if (!wname || !/^[A-Za-z0-9_-]{1,80}$/.test(wname)) continue;
+      id = `${f.owner}-${wname}`;
+    }
+    if (!validAnchorId(id)) continue;
+    // The mode is read from the browser context (anchors() fills it in): the page cannot say it.
+    return base(t, { id, mode: null, owner: f.owner, role: 'foreign', wname, foreign: true });
+  }
+  return null;
 }
 
 /** A marker URL a new tab is opened on, so that its target can be found again. */
@@ -109,24 +214,39 @@ export function nextAnchorId(short, anchors) {
   return `${short}-${n}`;
 }
 
+/** One line about a window, for the user and the agents. */
+export function describeAnchor(a) {
+  const whose = a.owner === SESSION_OWNER
+    ? (a.role === 'main' ? 'session window' : 'extra window')
+    : `${a.foreign ? 'foreign window of' : 'window of'} ${a.owner}${a.foreign ? ' (declared in the config)' : `, role ${a.role}${a.wname ? `, name ${a.wname}` : ''}, scope ${a.scope}`}${a.legacy ? ', opened by an older version of it' : ''}`;
+  const who = a.session || a.name ? `, opened by session ${a.name ?? '?'} (${a.session ?? '?'}${a.pid ? `, pid ${a.pid}` : ''}), dir ${a.cwd ?? '?'}` : '';
+  return `${a.id} — ${a.mode ?? '?'}, ${whose}${who}`;
+}
+
 // ---------------------------------------------------------------- windows (driver-based)
 
-/** Every anchor in the browser. */
-export async function anchors(d) {
-  return (await d.targets()).map(parseAnchor).filter(Boolean);
+/** Every anchor in the browser. `foreign`: the config's anchors.foreign. */
+export async function anchors(d, { foreign = [] } = {}) {
+  const found = (await d.targets()).map((t) => parseAnchor(t, { foreign })).filter(Boolean);
+  if (found.some((a) => a.mode == null)) {
+    // A foreign anchor's mode: isolated when its tab is in a browser context of its own.
+    const own = new Set(await d.isolatedContexts?.().catch(() => []) ?? []);
+    for (const a of found) if (a.mode == null) a.mode = a.context_id && own.has(a.context_id) ? 'isolated' : 'shared';
+  }
+  return found;
 }
 
 /** The window of anchor `id`: {anchor, window_id, warnings}; null when no such anchor is open. */
-export async function findWindow(d, id) {
-  const found = (await anchors(d)).filter((a) => a.id === id);
+export async function findWindow(d, id, opts = {}) {
+  const found = (await anchors(d, opts)).filter((a) => a.id === id);
   if (!found.length) return null;
   const warnings = found.length > 1 ? [`${found.length} anchors with the id ${id} are open; using the first`] : [];
   const a = found[0];
   return { anchor: a, window_id: await d.windowOf(a.target_id), warnings };
 }
 
-async function createWindow(d, { id, mode, role, session }) {
-  const url = anchorUrl({ id, mode, role, session });
+async function createWindow(d, { id, mode, role, session, owner, name, scope }) {
+  const url = anchorUrl({ id, mode, role, session, owner, name, scope });
   if (mode === 'isolated') {
     const context = await d.createContext();
     await d.create({ url, browserContextId: context, newWindow: true, focus: false });
@@ -142,12 +262,16 @@ async function createWindow(d, { id, mode, role, session }) {
 }
 
 /**
- * The session's window. Without `extra`: the session's main window — the one already open, or a
- * new one in `mode`. With `extra`: always a new window in `mode`, with an anchor of its own.
+ * A window. Without `owner`: the session's own — without `extra` its main window (the one already
+ * open, or a new one in `mode`), with `extra` always a new window with an anchor of its own.
+ * With `owner` (a program): the window of that owner, role, name and scope — the one already open
+ * (an older version's anchor included), or a new one in `mode` under its fixed id.
  * Returns {anchor, window_id, created, warnings}.
  */
-export async function openWindow(d, session, { mode = 'shared', extra = false, short }) {
-  const mine = async () => (await anchors(d)).filter((a) => a.session === session.id);
+export async function openWindow(d, session, { mode = 'shared', extra = false, short, owner = null, role = null,
+  name = null, scope = 'session', foreign = [] }) {
+  if (owner) return openProgramWindow(d, session, { mode, short, owner, role, name, scope, foreign });
+  const mine = async () => (await anchors(d)).filter((a) => a.owner === SESSION_OWNER && a.session === session.id);
   const findMain = async () => (await mine()).find((a) => a.role === 'main') ?? null;
   if (!extra) {
     const main = await findMain();
@@ -164,10 +288,48 @@ export async function openWindow(d, session, { mode = 'shared', extra = false, s
       const main = await findMain();
       if (main) return { ...(await findWindow(d, main.id)), created: false };
     }
-    const id = nextAnchorId(short, await anchors(d));
-    const w = await createWindow(d, { id, mode, role: extra ? 'extra' : 'main', session });
+    const id = nextAnchorId(short, await anchors(d, { foreign }));
+    const w = await createWindow(d, { id, mode, role: extra ? 'extra' : 'main', session, owner: SESSION_OWNER });
     w.anchor.tab ??= await d.tabNumberOf(w.anchor.target_id, 3000);
     return { ...w, created: true };
+  } finally {
+    await release();
+  }
+}
+
+async function openProgramWindow(d, session, { mode, short, owner, role, name, scope, foreign }) {
+  if (!validOwner(owner)) throw new Error(`not an owner name: ${owner} (2–24 lowercase letters and digits; not "session")`);
+  if (!validRole(role)) throw new Error(`not a role: ${role} (1–24 lowercase letters, digits and _)`);
+  if (name != null && !validName(name)) throw new Error(`not a window name: ${name} (1–80 letters, digits, - and _)`);
+  if (!SCOPES.includes(scope)) throw new Error(`not a scope: ${scope} (session or browser)`);
+  if (scope === 'session' && !short) throw new Error('a window of scope session needs the session id (CLAUDE_CODE_SESSION_ID)');
+  const id = programAnchorId({ owner, role, name, scope, short });
+  if (!validAnchorId(id)) throw new Error(`the window's id would be too long: ${id}`);
+  const same = (a) => !a.foreign && a.owner === owner && a.role === role && (a.wname ?? null) === (name ?? null)
+    && a.scope === scope && (scope === 'browser' || a.session === session.id);
+  const found = async () => {
+    const list = (await anchors(d, { foreign })).filter(same);
+    // The current anchor before an older version's (legacy) one.
+    return list.find((a) => !a.legacy) ?? list[0] ?? null;
+  };
+  const reuse = async (a) => {
+    const w = await findWindow(d, a.id, { foreign });
+    const warnings = [...w.warnings];
+    if (a.mode !== mode) warnings.push(`the window ${a.id} is already open in ${a.mode} mode (asked: ${mode}); it is used as it is`);
+    if (a.legacy) warnings.push(`the window ${a.id} was opened by an older ${a.owner}; it is used until it is closed`);
+    return { ...w, created: false, warnings };
+  };
+  let a = await found();
+  if (a) return reuse(a);
+  const release = await d.lock();
+  try {
+    a = await found();
+    if (a) return reuse(a);
+    const taken = (await anchors(d, { foreign })).find((x) => x.id === id);
+    if (taken) throw new Error(`the anchor id ${id} is taken by another window (${describeAnchor(taken)})`);
+    const w = await createWindow(d, { id, mode, role, session, owner, name, scope });
+    w.anchor.tab ??= await d.tabNumberOf(w.anchor.target_id, 3000);
+    return { ...w, created: true, warnings: [] };
   } finally {
     await release();
   }
@@ -196,8 +358,9 @@ async function findByUrl(d, url, tries = 30) {
 }
 
 /**
- * One new tab in the window, in the background, navigated to `url`. Returns
- * {target_id, tab, url, route, error, closed, warnings}: route `extension` (shared mode, exact),
+ * One new tab in the window, in the background, navigated to `url` — http(s), a local file
+ * (file:, e.g. a CV preview) or about:blank (a script's own tab, which it then drives itself).
+ * Returns {target_id, tab, url, route, error, closed, warnings}: route `extension` (shared mode, exact),
  * `background` (shared mode without the extension, Chrome happened to put it there),
  * `activate` (the window was brought forward to receive it — takes the focus) or `context`
  * (isolated mode). `error` is the navigation error, if any — then the tab is closed again
@@ -249,6 +412,8 @@ export async function openTab(d, win, url) {
     await d.close(id).catch(() => {});
     return { target_id: null, tab: null, url, route, error, closed: true, warnings };
   }
+  // about:blank gets no [N] (the extension numbers pages, not blank tabs): nothing to wait for.
+  if (url === 'about:blank') return { target_id: id, tab: null, url, route, error: null, closed: false, warnings };
   // The [N] reaches the title once the page has loaded; wait for it, so that list_pages shows it.
   const seen = await d.tabNumberOf(id, 10000);
   tab = seen ?? tab;
@@ -278,10 +443,19 @@ export async function closeTabs(d, win, { tabs = [], targets = [] }) {
 
 /**
  * Close the window: every tab in it except `keep` ([N]s), the anchor last. When something is
- * kept, the anchor stays too, so the window can still be found (and closed later).
+ * kept, the anchor stays too, so the window can still be found (and closed later). `ifEmpty`:
+ * close it only when nothing but the anchor is in it; otherwise close nothing and say what is
+ * there (`left`). An isolated window's tabs are those of its browser context (tabs a page opened
+ * by itself included); the user's own windows are never touched.
  */
-export async function closeWindow(d, win, { keep = [] } = {}) {
+export async function closeWindow(d, win, { keep = [], ifEmpty = false } = {}) {
   const inside = await windowTabs(d, win);
+  if (ifEmpty) {
+    const left = inside.filter((t) => !t.anchor).map((t) => ({ tab: t.tab, url: t.url, title: t.title }));
+    if (left.length) return { closed: [], kept: [], missing: [], left, anchor_closed: false };
+    await d.close(win.anchor.target_id);
+    return { closed: [], kept: [], missing: [], left: [], anchor_closed: true };
+  }
   const kept = inside.filter((t) => !t.anchor && keep.includes(t.tab));
   const missing = keep.filter((n) => !kept.some((t) => t.tab === n));
   const closed = [];
@@ -343,6 +517,8 @@ export async function cdpDriver(port) {
     async close(targetId) { await b.send('Target.closeTarget', { targetId }); },
     async activate(targetId) { if (targetId) await b.send('Target.activateTarget', { targetId }); },
     async createContext() { return (await b.send('Target.createBrowserContext', { disposeOnDetach: false })).browserContextId; },
+    /** The browser contexts of their own (not the default one): an anchor in one is isolated. */
+    async isolatedContexts() { return (await b.send('Target.getBrowserContexts')).browserContextIds ?? []; },
     async navigate(targetId, url) {
       const page = await connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`, { timeoutMs: 20000 });
       try { return await page.send('Page.navigate', { url }); } finally { page.close(); }

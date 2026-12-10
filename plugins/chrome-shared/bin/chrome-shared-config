@@ -85,6 +85,11 @@ console.log(`\neffective: window.mode = ${c.settings.window.mode} (${origin === 
 console.log(anchorsEnabled(c.settings)
   ? 'anchored session windows: ON — the main session opens one with chrome-shared-window open and gives agents its anchor'
   : 'anchored session windows: OFF — use the browser as described for this mode in the chrome-shared-default skill (isolatedContext per session)');
+console.log('program windows (chrome-shared-window open --owner …): always available, in any window.mode');
+const foreign = c.settings.anchors.foreign;
+console.log(foreign.length
+  ? `foreign anchors (anchors.foreign, from the ${c.origin['anchors.foreign']} file): ${foreign.map((f) => `${f.owner} — pages with "${f.url_contains}"${f.id_param ? `, id from ?${f.id_param}=` : ', one window'}`).join('; ')}`
+  : 'foreign anchors: none declared (anchors.foreign)');
 const icon = c.settings.experimental.window_icon;
 if (icon.enabled) {
   const what = icon.source === 'text' ? `text ${JSON.stringify(icon.text)}`
