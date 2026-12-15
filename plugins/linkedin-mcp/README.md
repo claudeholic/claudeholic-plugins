@@ -20,6 +20,28 @@ send messages and connection requests (write actions — use them deliberately).
 Pinned server version: **mcp-server-linkedin 4.23.3** (tested). Upstream recommends `@latest`;
 this plugin pins a version on purpose and is bumped after testing.
 
+## Skill: linkedin-limits
+
+The plugin also ships the skill `linkedin-mcp:linkedin-limits`, so that every session knows up
+front what the LinkedIn tools **cannot** do and does not give up on a task because of it:
+
+- `send_message` sends **text only**, addressed by profile, not by thread — a file (CV, PDF), a
+  reply inside a given thread or InMail, and multi-paragraph text go through the browser;
+- `get_conversation` returns the conversation list plus, in a long thread, often only its
+  beginning; `get_inbox`, `search_conversations` and `get_conversation` by name click
+  conversation rows, which LinkedIn marks as read;
+- `connect_with_person` reports `pending` for an invitation already waiting and accepts an
+  incoming one;
+- nothing in the tools downloads attachments, and (in 4.23.3) there is no Easy Apply.
+
+For each of these the skill gives the alternative in the shared browser of the
+[chrome-shared](../chrome-shared) plugin (its signed-in profile), including a step-by-step way to
+attach a file to a LinkedIn message: the file is put into the message window's file field over
+the Chrome DevTools Protocol (`DOM.setFileInputFiles`, script
+`skills/linkedin-limits/scripts/cdp-set-file.mjs`, which only sets the file and never sends),
+the preview is checked, and the sent message is confirmed on the page. The browser part needs
+chrome-shared (Linux only) and Node.js 22 or newer.
+
 ## Requirements
 
 - **[uv](https://docs.astral.sh/uv/getting-started/installation/)** (`uvx` must be on `PATH`) and
@@ -62,7 +84,7 @@ calls, and stop when LinkedIn shows a login page, CAPTCHA or warning.
 
 ## License
 
-- The plugin wrapper files (`.claude-plugin/plugin.json`, `README.md`) are licensed under the
+- The plugin wrapper files (`.claude-plugin/plugin.json`, `README.md`, `skills/`) are licensed under the
   Apache License 2.0, copyright Michal Dzwoniarski.
 - `LICENSE` and `NOTICE` are the unmodified files from the upstream project
   [stickerdaniel/linkedin-mcp-server](https://github.com/stickerdaniel/linkedin-mcp-server)
