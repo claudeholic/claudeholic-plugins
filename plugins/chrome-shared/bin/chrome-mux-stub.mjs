@@ -74,10 +74,22 @@ function loadCachedManifest() {
   }
 }
 
+// The daemon tags a tools/list result with the version of the engine that
+// answered it. Cache the list only when that is the current engine: right after
+// engine/current was switched, the daemon may still run the previous engine,
+// whose list must not be stored under the new version. An untagged result
+// (an older daemon) is not cached either.
+const ENGINE_VERSION_META = 'chrome-shared/engineVersion';
+
 function saveCachedManifest(result) {
   try {
     const ver = currentEngineVersion();
     if (!ver) return;
+    const answered = result?._meta?.[ENGINE_VERSION_META];
+    if (answered !== ver) {
+      log(`tools/list not cached: answered by engine ${answered ?? 'unknown'}, current is ${ver}`);
+      return;
+    }
     fs.writeFileSync(MANIFEST_PATH, JSON.stringify(result));
     fs.writeFileSync(MANIFEST_VERSION_PATH, ver);
   } catch (err) {

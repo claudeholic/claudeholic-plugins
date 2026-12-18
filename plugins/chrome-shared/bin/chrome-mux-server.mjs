@@ -133,6 +133,35 @@ let lastToolCallTs = Date.now();
 let child = null;          // ChildProcess | null
 let childReady = false;    // true once initialize handshake completes
 let initPromise = null;    // pending initialize handshake
+let initReject = null;     // rejects initPromise (engine gone before answering)
+let initTimer = null;      // initialize timeout of initPromise
+let engineVersion = null;  // serverInfo.version of the live, initialized engine
+let engineErrorLine = '';  // stderr line of the live engine naming its error
+
+// The engine is started through the stable link engine/current/entry (made at
+// install time from package.json "bin", lib/cs-engine.mjs). A daemon started
+// by an older stub or wrapper (plugin <= 1.10.0, or a replacement started by
+// the download keeper with the old arguments) got a fixed path inside the
+// package under engine/current/: use the stable link instead when it exists,
+// so no engine file layout is assumed here.
+const CURRENT_DIR = path.join(CACHE_DIR, 'engine', 'current');
+const STABLE_ENTRY = path.join(CURRENT_DIR, 'entry');
+let loggedStableEntry = false;
+
+function preferStableEntry(entry) {
+  if (entry === STABLE_ENTRY || !entry.startsWith(CURRENT_DIR + path.sep)) return entry;
+  return fs.existsSync(STABLE_ENTRY) ? STABLE_ENTRY : entry;
+}
+
+// Fail the pending initialize at once (instead of after the 30 s timeout).
+function failInit(reason) {
+  if (!initReject) return;
+  const reject = initReject;
+  initReject = null;
+  clearTimeout(initTimer);
+  initTimer = null;
+  reject(new Error(reason));
+}
 
 // Pending responses keyed by the rewritten (global) id.
 const pending = new Map(); // globalId -> { stub, originalId }
@@ -143,8 +172,15 @@ let stubIdCounter = 0;
 function startEngine() {
   if (child) return;
 
-  log('starting engine:', engineEntry, ...engineArgs);
-  const proc = spawn('node', [engineEntry, ...engineArgs], {
+  const entry = preferStableEntry(engineEntry);
+  if (entry !== engineEntry && !loggedStableEntry) {
+    log(`using stable entry ${entry} instead of ${engineEntry}`);
+    loggedStableEntry = true;
+  }
+  log('starting engine:', entry, ...engineArgs);
+  engineVersion = null;
+  engineErrorLine = '';
+  const proc = spawn('node', [entry, ...engineArgs], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: {
       ...process.env,
@@ -173,7 +209,10 @@ function startEngine() {
   proc.stderr.on('data', chunk => {
     // Log engine stderr but never forward it.
     for (const line of chunk.toString().split('\n')) {
-      if (line.trim()) log('engine stderr:', line.trim());
+      if (!line.trim()) continue;
+      log('engine stderr:', line.trim());
+      // Keep the first line naming an error (node prints the failing source line first).
+      if (child === proc && !/\b\w*Error\b|\bERR_[A-Z_]+/.test(engineErrorLine)) engineErrorLine = line.trim();
     }
   });
 
@@ -186,6 +225,8 @@ function startEngine() {
     child = null;
     childReady = false;
     initPromise = null;
+    engineVersion = null;
+    failInit(`engine exited before initialize (code=${code} signal=${signal})${engineErrorLine ? `: ${engineErrorLine.slice(0, 200)}` : ''}`);
     // Reject all pending requests from stubs.
     for (const [gid, { stub, originalId }] of pending) {
       sendToStub(stub, {
@@ -203,6 +244,8 @@ function startEngine() {
     child = null;
     childReady = false;
     initPromise = null;
+    engineVersion = null;
+    failInit(`engine spawn error: ${err.message}`);
   });
 }
 
@@ -241,6 +284,7 @@ function idleTick() {
   child = null;
   childReady = false;
   initPromise = null;
+  engineVersion = null;
   try { proc.kill('SIGTERM'); } catch (err) { log('idle-shutdown kill error:', err.message); }
 }
 
@@ -253,8 +297,10 @@ function initializeEngine() {
 
   initPromise = new Promise((resolve, reject) => {
     const initId = `__mux_init_${Date.now()}`;
-    const timer = setTimeout(() => {
+    initReject = reject;
+    initTimer = setTimeout(() => {
       pending.delete(initId);
+      initReject = null;
       reject(new Error('Engine initialize timeout'));
     }, 30_000);
 
@@ -262,8 +308,11 @@ function initializeEngine() {
       stub: null, // internal request
       originalId: initId,
       resolve: (msg) => {
-        clearTimeout(timer);
+        clearTimeout(initTimer);
+        initTimer = null;
+        initReject = null;
         childReady = true;
+        engineVersion = typeof msg?.result?.serverInfo?.version === 'string' ? msg.result.serverInfo.version : null;
         // Send initialized notification.
         writeToEngine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
         resolve();
@@ -327,6 +376,14 @@ function handleEngineMessage(line) {
 
   // Rewrite id back to the stub's original.
   const response = { ...msg, id: entry.originalId };
+  // tools/list: say which engine version answered, so a stub caches the list
+  // under that version only (not under whatever engine/current is by now).
+  if (entry.method === 'tools/list' && response.result && typeof response.result === 'object' && engineVersion) {
+    response.result = {
+      ...response.result,
+      _meta: { ...(response.result._meta || {}), 'chrome-shared/engineVersion': engineVersion },
+    };
+  }
   sendToStub(entry.stub, response);
 }
 
@@ -385,7 +442,7 @@ function handleStubMessage(stub, line) {
   // Ensure engine is running and initialized.
   const forward = () => {
     const globalId = `s${stub._muxId}_${++globalIdCounter}`;
-    pending.set(globalId, { stub, originalId: msg.id });
+    pending.set(globalId, { stub, originalId: msg.id, method: msg.method });
     const rewritten = { ...msg, id: globalId };
     if (!writeToEngine(JSON.stringify(rewritten))) {
       pending.delete(globalId);
