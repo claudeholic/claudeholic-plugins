@@ -11,6 +11,13 @@
 # engine version cannot silently change mid-flight. A detached background
 # job keeps the installed engine up to date for the next session.
 #
+# The engine is started through engine/current/entry, a link made at install
+# time from "bin" in the package's package.json (lib/cs-engine.mjs) — this
+# script knows nothing about the files inside the package. A new version is
+# switched to only after a smoke test (MCP initialize + tools/list, never
+# touching the shared Chrome); a rejected one is remembered in engine-failed
+# and not downloaded again by the same plugin version for FAILED_RETRY_DAYS.
+#
 # IMPORTANT: stdin/stdout of this script are the MCP channel. Nothing but
 # the engine itself may ever write there — every helper below logs to
 # $LOG or /dev/null.
@@ -29,13 +36,22 @@ export CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1
 export CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1
 
 PKG="chrome-devtools-mcp"
-ENTRY="node_modules/${PKG}/build/src/bin/chrome-devtools-mcp.js"
+# Link made at install time from package.json "bin" (lib/cs-engine.mjs).
+ENTRY="entry"
+ENGINE_TOOL="${SCRIPT_DIR}/../lib/cs-engine.mjs"
 CACHE_DIR="${HOME}/.cache/chrome-shared"
 ENGINE_DIR="${CACHE_DIR}/engine"
 CURRENT="${ENGINE_DIR}/current"
 LOG="${CACHE_DIR}/update.log"
 LOCK="${CACHE_DIR}/install.lock"
 STAMP="${CACHE_DIR}/last-check"
+# "<engine version> <plugin version> <reason>" of the last engine that failed
+# its checks; that engine is skipped until the plugin changes or the file is
+# FAILED_RETRY_DAYS old. Also the manual way to hold an engine version back.
+FAILED="${CACHE_DIR}/engine-failed"
+FAILED_RETRY_DAYS=7
+# npm registry asked for the latest version (tests point it at a local stub).
+NPM_REGISTRY="${CS_NPM_REGISTRY:-https://registry.npmjs.org}"
 # How often the background job asks the npm registry for a newer engine.
 CHECK_INTERVAL="${CS_UPDATE_INTERVAL:-21600}"  # seconds (6 h)
 
@@ -49,11 +65,31 @@ log() {
 # no curl dependency; prints nothing at all when offline or too slow.
 latest_version() {
   node -e '
-    fetch("https://registry.npmjs.org/'"$PKG"'/latest", {signal: AbortSignal.timeout(10000)})
+    fetch(process.argv[1].replace(/\/+$/, "") + "/'"$PKG"'/latest", {signal: AbortSignal.timeout(10000)})
       .then(r => r.json())
       .then(d => { if (typeof d.version === "string") console.log(d.version); })
       .catch(() => {});
-  ' 2>/dev/null | head -n1
+  ' "$NPM_REGISTRY" 2>/dev/null | head -n1
+}
+
+# Version of this plugin (from its plugin.json), "unknown" when unreadable.
+plugin_version() {
+  local v
+  v="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "${SCRIPT_DIR}/../.claude-plugin/plugin.json" 2>/dev/null | head -n1)"
+  printf '%s' "${v:-unknown}"
+}
+
+# Run lib/cs-engine.mjs; its one-line answer (stdout or the reason on stderr)
+# goes to $ENGINE_OUT, never to the MCP channel. Returns its exit code.
+ENGINE_OUT=""
+engine_tool() {
+  local rc
+  ENGINE_OUT="$(node "$ENGINE_TOOL" "$@" 2>&1 </dev/null)"
+  rc=$?
+  ENGINE_OUT="$(printf '%s' "$ENGINE_OUT" | tr '\n' ' ' | cut -c1-400)"
+  ENGINE_OUT="${ENGINE_OUT% }"
+  return $rc
 }
 
 installed_version() {
@@ -81,15 +117,43 @@ acquire_lock() {
 
 release_lock() { rm -rf "$LOCK" 2>/dev/null; }
 
-# Install $1 into engine/$1. Caller must hold the lock.
+# Engine $1 failed its checks: drop its directory and remember it (see FAILED).
+reject_version() {
+  rm -rf "${ENGINE_DIR:?}/$1" 2>/dev/null
+  printf '%s %s %s\n' "$1" "$(plugin_version)" "$2" >"$FAILED" 2>/dev/null
+  log "engine $1 rejected: $2"
+}
+
+# 0 when engine $1 was rejected by this plugin version less than
+# FAILED_RETRY_DAYS ago (or held back by hand with the same line).
+recently_rejected() {
+  local v p _
+  [ -f "$FAILED" ] || return 1
+  [ -n "$(find "$FAILED" -maxdepth 0 -mtime -"$FAILED_RETRY_DAYS" 2>/dev/null)" ] || return 1
+  read -r v p _ <"$FAILED" 2>/dev/null
+  [ "$v" = "$1" ] && [ "$p" = "$(plugin_version)" ]
+}
+
+# Install $1 into engine/$1, link its entry, smoke-test it. Caller must hold
+# the lock. On failure nothing of $1 is left behind and engine/current is
+# untouched; an engine that installs but does not work is rejected (FAILED).
+# A failed npm install (network, disk) is only logged: it is retried at the
+# next check, as before.
 install_version() {
-  local version="$1" dir="${ENGINE_DIR}/$1"
+  local version="$1" dir="${ENGINE_DIR}/$1" linked
   rm -rf "$dir" 2>/dev/null
   mkdir -p "$dir" 2>/dev/null || return 1
   printf '{"name":"chrome-shared-engine","private":true}\n' >"${dir}/package.json" 2>/dev/null || return 1
-  npm install --prefix "$dir" --no-audit --no-fund --loglevel=error \
-    "${PKG}@${version}" >>"$LOG" 2>&1 || { rm -rf "$dir" 2>/dev/null; return 1; }
-  [ -f "${dir}/${ENTRY}" ] || { rm -rf "$dir" 2>/dev/null; return 1; }
+  if ! npm install --prefix "$dir" --no-audit --no-fund --loglevel=error \
+    "${PKG}@${version}" >>"$LOG" 2>&1 </dev/null; then
+    rm -rf "$dir" 2>/dev/null
+    log "npm install of ${PKG}@${version} failed"
+    return 1
+  fi
+  engine_tool link "$dir" || { reject_version "$version" "no usable bin entry: ${ENGINE_OUT}"; return 1; }
+  linked="$ENGINE_OUT"
+  engine_tool smoke "$dir" "$version" || { reject_version "$version" "smoke test: ${ENGINE_OUT}"; return 1; }
+  log "engine ${version}: ${linked}; ${ENGINE_OUT}"
   return 0
 }
 
@@ -127,15 +191,20 @@ update_worker() {
   touch "$STAMP" 2>/dev/null
   current="$(installed_version)"
   [ "$latest" = "$current" ] && return 0
+  recently_rejected "$latest" && return 0
   acquire_lock 0 || return 0
   # Re-read under the lock: another session may have just installed it.
   current="$(installed_version)"
-  if [ "$latest" != "$current" ]; then
-    if install_version "$latest" && switch_current "$latest"; then
-      log "updated ${current:-none} -> ${latest} (active from the next session)"
-      prune_versions "$latest" "$current"
-    else
-      log "update to ${latest} failed"
+  if [ "$latest" != "$current" ] && ! recently_rejected "$latest"; then
+    # install_version logs its own failures.
+    if install_version "$latest"; then
+      if switch_current "$latest"; then
+        rm -f "$FAILED" 2>/dev/null
+        log "updated ${current:-none} -> ${latest} (active from the next session)"
+        prune_versions "$latest" "$current"
+      else
+        log "update to ${latest} failed (switching engine/current)"
+      fi
     fi
   fi
   release_lock
@@ -167,10 +236,22 @@ setsid node "$SCRIPT_DIR/chrome-download-keeper.mjs" \
 # Bootstrap: no engine installed yet, so install one before serving anything.
 if [ ! -f "${CURRENT}/${ENTRY}" ]; then
   if acquire_lock 300; then
+    # An engine installed by plugin <= 1.10.0 has no entry link yet: make it
+    # (no network, no npm) instead of installing anew.
+    if [ -e "$CURRENT" ] && [ ! -f "${CURRENT}/${ENTRY}" ]; then
+      if engine_tool ensure "$ENGINE_DIR"; then
+        [ "$ENGINE_OUT" = "linked" ] && log "engine $(installed_version): entry linked"
+      else
+        log "engine $(installed_version): cannot link entry: ${ENGINE_OUT}"
+      fi
+    fi
     if [ ! -f "${CURRENT}/${ENTRY}" ]; then
       bootstrap_version="$(latest_version)"
-      if [ -n "$bootstrap_version" ] && install_version "$bootstrap_version" \
+      if [ -n "$bootstrap_version" ] && recently_rejected "$bootstrap_version"; then
+        log "bootstrap: ${bootstrap_version} was rejected recently, falling back to npx for this session"
+      elif [ -n "$bootstrap_version" ] && install_version "$bootstrap_version" \
         && switch_current "$bootstrap_version"; then
+        rm -f "$FAILED" 2>/dev/null
         touch "$STAMP" 2>/dev/null
         log "installed ${bootstrap_version} (bootstrap)"
       else

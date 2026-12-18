@@ -175,3 +175,11 @@ test('stopProcess / startOwn on test processes: pid-reuse check, SIGTERM, replac
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the engine path in the arguments (old fixed path or engine/current/entry) does not change the plan', () => {
+  const NEW = '/home/u/.cache/chrome-shared/engine/current/entry --browserUrl=http://127.0.0.1:9227';
+  const shape = (ps) => planCleanup(parsePs(ps), { uid: ME, version: '1.11.0', proxyBusy: false, ...WHERE })
+    .map(({ pid, role, action }) => [pid, role, action]);
+  assert.deepEqual(shape(PS.replaceAll(ENGINE, NEW)), shape(PS));
+  assert.deepEqual(shape(PS.replaceAll(ENGINE, NEW)), [[1815236, 'mux-server', 'replace'], [1937657, 'lazy-proxy', 'replace']]);
+});
