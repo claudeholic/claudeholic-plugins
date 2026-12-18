@@ -633,7 +633,7 @@ async function stubToolsList(m) {
 test('stub caches the tool list only under the engine version that answered it', async () => {
   const m = muxSandbox();
   let d;
-  const manifest = path.join(m.cache, 'tools-manifest.json'), manifestVer = path.join(m.cache, 'tools-manifest-version.txt');
+  const manifest = path.join(m.cache, 'tools-manifest-v2.json'), manifestVer = path.join(m.cache, 'tools-manifest-v2-version.txt');
   try {
     for (const v of ['1.0.0', '2.0.0']) {
       writeFake(path.join(m.engine, v), { layout: 'new', version: v });
@@ -642,10 +642,20 @@ test('stub caches the tool list only under the engine version that answered it',
     fs.symlinkSync('1.0.0', path.join(m.engine, 'current'));
     d = await startDaemon(m, path.join(m.engine, 'current', 'entry'));
 
+    // A list cached by a stub of plugin <= 1.10.0 (untagged, maybe under the wrong version) is not read.
+    fs.writeFileSync(path.join(m.cache, 'tools-manifest.json'), JSON.stringify({ tools: [{ name: 'stale' }] }));
+    fs.writeFileSync(path.join(m.cache, 'tools-manifest-version.txt'), '1.0.0');
+
     // The daemon's engine (1.0.0) is the current one: cached.
     let r = await stubToolsList(m);
-    assert.equal(r.result?.tools?.length, 2);
+    assert.deepEqual(r.result?.tools?.map((t) => t.name), ['list_pages', 'fake_1_0_0']);
     assert.equal(fs.readFileSync(manifestVer, 'utf8'), '1.0.0');
+    // The next session gets it from the cache, not from the daemon.
+    const startsBefore = fs.readFileSync(path.join(m.cache, 'mux.log'), 'utf8').split('\n').filter((l) => l.includes('starting engine')).length;
+    fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, 'utf8')), tools: [{ name: 'from_cache' }] }));
+    r = await stubToolsList(m);
+    assert.deepEqual(r.result.tools, [{ name: 'from_cache' }]);
+    assert.equal(fs.readFileSync(path.join(m.cache, 'mux.log'), 'utf8').split('\n').filter((l) => l.includes('starting engine')).length, startsBefore);
 
     // engine/current switched to 2.0.0 while the daemon still runs the 1.0.0 engine: the session gets
     // 1.0.0's list, but it is not stored as 2.0.0's.
@@ -678,6 +688,6 @@ test('stub does not cache a tool list without the engine-version tag (an older d
     await new Promise((r) => server.listen(m.sock, r));
     const r = await stubToolsList(m);
     assert.deepEqual(r.result.tools, [{ name: 'list_pages' }]);
-    assert.equal(fs.existsSync(path.join(m.cache, 'tools-manifest-version.txt')), false);
+    assert.equal(fs.existsSync(path.join(m.cache, 'tools-manifest-v2-version.txt')), false);
   } finally { await new Promise((r) => server.close(r)); m.done(); }
 });

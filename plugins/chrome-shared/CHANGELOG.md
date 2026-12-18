@@ -33,7 +33,9 @@ update since then was installed, found "broken" and deleted again ("update to X 
   answered (`_meta["chrome-shared/engineVersion"]`), and the stub caches the list only when that is
   the version in `engine/current`. Right after a switch the daemon may still run the previous
   engine; its list was stored under the new version and hid the new tools until the next engine
-  update. An untagged answer (an older daemon) is not cached.
+  update. An untagged answer (an older daemon) is not cached. The cache moved to
+  `~/.cache/chrome-shared/tools-manifest-v2.json` / `tools-manifest-v2-version.txt`: stubs of
+  older plugins still write the old files, possibly under the wrong version, so those are not read.
 - `CS_NPM_REGISTRY`: the registry asked for the latest version (default
   `https://registry.npmjs.org`; for tests).
 - `tests/engine.test.mjs`: fake packages in every layout, a fake npm and a local registry stub,

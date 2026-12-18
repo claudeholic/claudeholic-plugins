@@ -16,8 +16,12 @@ import { spawn } from 'node:child_process';
 
 const CACHE_DIR = path.join(process.env.HOME, '.cache', 'chrome-shared');
 const SOCKET_PATH = path.join(CACHE_DIR, 'mux.sock');
-const MANIFEST_PATH = path.join(CACHE_DIR, 'tools-manifest.json');
-const MANIFEST_VERSION_PATH = path.join(CACHE_DIR, 'tools-manifest-version.txt');
+// Since 1.11.0 the cache holds only lists tagged by the daemon with the engine
+// version that answered (see saveCachedManifest). Stubs of older plugins keep
+// writing untagged lists to tools-manifest.json / tools-manifest-version.txt,
+// possibly under the wrong version, so those files are not read any more.
+const MANIFEST_PATH = path.join(CACHE_DIR, 'tools-manifest-v2.json');
+const MANIFEST_VERSION_PATH = path.join(CACHE_DIR, 'tools-manifest-v2-version.txt');
 const MUX_SERVER = new URL('./chrome-mux-server.mjs', import.meta.url).pathname;
 const LOG_PATH = path.join(CACHE_DIR, 'mux.log');
 
