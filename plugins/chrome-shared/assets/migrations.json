@@ -89,6 +89,10 @@
           "text": "experimental.window_desktop now applies to every new window of the browser — new_page, chrome-shared-window, a program's window (CREK's batch included), a raw CDP call or your own Ctrl+N — not only to session windows; the download keeper watches for new windows. Windows with an anchor also get their icon this way."
         }
       ]
+    },
+    {
+      "version": "1.11.0",
+      "steps": []
     }
   ]
 }

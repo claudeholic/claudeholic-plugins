@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.11.0 — 2026-12-19
+
+The engine updates again. Since chrome-devtools-mcp 1.13.0 (2026-11-11) the package is built
+inside devtools-frontend and its start file moved from `build/src/bin/chrome-devtools-mcp.js` to
+`out/Default/gen/src/bin/chrome-devtools-mcp.js`. The wrapper had the old path fixed, so every
+update since then was installed, found "broken" and deleted again ("update to X failed" in
+`update.log`); the engine stayed on 1.12.0.
+
+- **The start file comes from `"bin"` in the package's `package.json`** (`lib/cs-engine.mjs`, the
+  only file that knows anything about the package) and is linked as `engine/<version>/entry`. The
+  wrapper, new stubs and new mux daemons start `engine/current/entry`; another move of the files
+  upstream needs no change here.
+- **Compat link for running processes**: mux daemons and stubs of plugins up to 1.10.0 (they live
+  for weeks, and the download keeper restarts a daemon with its old arguments) start the engine
+  through `engine/current/` + the old fixed path on every engine start. When a new engine lacks that
+  path, it is made a link to the real start file, so they keep working after the switch.
+- **Smoke test before the switch**: a new engine must answer MCP `initialize` with its own version
+  and `tools/list` with tools (`--browserUrl` at port 1, so the shared Chrome is never woken; 30 s
+  limit) before `engine/current` points at it. On a failure `engine/current` stays, the new
+  directory is removed, the reason goes to `update.log` (`engine X rejected: …`) and
+  `~/.cache/chrome-shared/engine-failed`; the same plugin version does not download that engine
+  again for 7 days. The same file holds a version back by hand (README, *Engine updates*, with the
+  way back to the previous engine). A failed `npm install` is only logged and retried at the next
+  check, as before.
+- **Self-heal**: an engine installed by an older plugin gets its `entry` link at the next session
+  start, without network or npm.
+- **Mux daemon**: an engine that exits before answering `initialize` fails the waiting calls at once
+  with its exit code and error line (was: "Engine initialize timeout" after 30 s); a daemon started
+  with the old fixed path under `engine/current/` uses `engine/current/entry` when it exists.
+- **Tool list cache**: the daemon tags `tools/list` results with the version of the engine that
+  answered (`_meta["chrome-shared/engineVersion"]`), and the stub caches the list only when that is
+  the version in `engine/current`. Right after a switch the daemon may still run the previous
+  engine; its list was stored under the new version and hid the new tools until the next engine
+  update. An untagged answer (an older daemon) is not cached.
+- `CS_NPM_REGISTRY`: the registry asked for the latest version (default
+  `https://registry.npmjs.org`; for tests).
+- `tests/engine.test.mjs`: fake packages in every layout, a fake npm and a local registry stub,
+  the wrapper's update worker and session start, the daemon and the stub, all in a temporary HOME.
+- `assets/migrations.json` 1.11.0: no config changes.
+
 ## 1.10.0 — 2026-12-10
 
 Every new window gets its desktop and icon, whoever opened it; programs can open a window in front;

@@ -14,7 +14,7 @@ Shared Chrome automation for Claude Code — one browser, many sessions. Linux o
 - **Numbered tabs** — a bundled extension prefixes every tab title (http, https, file) with `[N]`, giving the user and Claude a shared language for pointing at tabs. Numbers are stable across navigation and reload, and never reused after a tab is closed. PDF tabs and other pages that set the title after the extension (Chrome's PDF viewer does) get the number back from the extension's background, at most 5 times per tab in 10 s until the tab loads a new page. When the plugin is updated, the download keeper swaps the extension in the running browser for the new version's copy on the next Claude session start, without restarting Chrome and keeping the tab numbers.
 - **MCP multiplexer** — one shared `chrome-devtools-mcp` engine for all sessions, lightweight stubs per session (~46 MB instead of ~140 MB), routing through a Unix socket and a mux daemon.
 - **Idle shutdown** — the shared engine shuts down after a period with no `tools/call` (default 2 hours, configurable via `CS_ENGINE_IDLE_MS`). The next call starts it again transparently; tabs in Chrome survive engine restarts.
-- **Low memory footprint** — no resident `npx` process, no Google telemetry watchdog, engine installed once into `~/.cache/chrome-shared` and started directly with `node`. A background job keeps the engine up to date.
+- **Low memory footprint** — no resident `npx` process, no Google telemetry watchdog, engine installed once into `~/.cache/chrome-shared` and started directly with `node`. A background job keeps the engine up to date; a new engine version is switched to only after a smoke test, and the log is `~/.cache/chrome-shared/update.log`. See *Engine updates* below.
 - **Downloads without dialogs** — isolated windows never open the system "Save as" dialog that an agent cannot see. Chrome would show it there by default (CDP-created contexts ignore the profile's "don't ask" setting), so a small resident keeper (`chrome-download-keeper.mjs`, started by the MCP wrapper, one per user) holds a CDP connection and sets `Browser.setDownloadBehavior` on every such window: files go silently to `<XDG download dir>/chrome-shared/` (`CS_DOWNLOAD_DIR`). For a task-specific directory and a report of each finished file, `chrome-shared-download --tab N --dir DIR` takes over one window while it runs. See the `chrome-shared-default` skill.
 - **Regular-browser behavior** — Chrome launches without automation markers (`navigator.webdriver = false`, no `--enable-automation`), avoiding CAPTCHA triggers on sites like LinkedIn or claude.ai. This does **not** solve or bypass CAPTCHAs — it merely avoids provoking them.
 
@@ -345,6 +345,32 @@ On `PATH` in Claude Code sessions (the plugin's `bin/`):
 Declared in `plugin.json` as `browser` — tools are available under the
 `mcp__plugin_chrome-shared_browser__*` prefix. The underlying engine is
 [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp).
+
+### Engine updates (1.11.0)
+
+The engine lives in `~/.cache/chrome-shared/engine/<version>/`, with `engine/current` pointing at
+the one in use. At most every 6 hours (`CS_UPDATE_INTERVAL`, seconds) a session start asks the npm
+registry for the latest version in the background. A newer one is installed next to the current
+one, its start file is taken from `"bin"` in the package's `package.json` and linked as
+`engine/<version>/entry`, and it must pass a smoke test (MCP `initialize` and `tools/list`, with
+`--browserUrl` pointing nowhere, so the shared Chrome is never woken) before `engine/current` is
+switched to it. It is used from the next start of the engine; the previous version stays on disk.
+
+An engine that fails is removed and written to `~/.cache/chrome-shared/engine-failed`
+(`<engine version> <plugin version> <reason>`); it is not downloaded again until the plugin is
+updated or the file is 7 days old. Every step and every reason is in
+`~/.cache/chrome-shared/update.log`.
+
+To go back to the previous engine by hand (here from 1.17.0 to 1.12.0, with plugin 1.11.0):
+
+```bash
+cd ~/.cache/chrome-shared/engine && ls   # the versions on disk
+ln -sfn 1.12.0 .current.rb && mv -Tf .current.rb current
+echo "1.17.0 1.11.0 manual" > ~/.cache/chrome-shared/engine-failed   # hold 1.17.0 back for 7 days
+```
+
+The plugin version in that line must be the installed one (`claude plugin list`). Sessions pick
+the old engine up at the next engine start (after idle shutdown, or when the mux daemon restarts).
 
 ## Skills
 

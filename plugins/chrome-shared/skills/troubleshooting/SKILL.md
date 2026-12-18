@@ -11,6 +11,7 @@ description: Uses Chrome DevTools MCP and documentation to troubleshoot connecti
 > 2. If the port does not answer but a Chrome process using the profile `~/.cache/chrome-devtools-mcp/chrome-shared-profile` is running, that Chrome was started WITHOUT the debug port — ask the user before touching it (other sessions may use it); closing it and letting the proxy relaunch is the fix.
 > 3. **Never kill the shared Chrome on your own** — it serves other Claude sessions.
 > 4. Proxy/wrapper log: `~/.cache/chrome-devtools-mcp/chrome-shared.log`.
+> 5. Engine: `readlink ~/.cache/chrome-shared/engine/current` is the version in use, `~/.cache/chrome-shared/update.log` says how it got there (a new version is switched to only after a smoke test; a rejected one is named with the reason and remembered in `~/.cache/chrome-shared/engine-failed`), `~/.cache/chrome-shared/mux.log` shows engine starts and their errors. If a new engine version breaks the tools, go back to the previous one: `cd ~/.cache/chrome-shared/engine && ln -sfn <previous> .current.rb && mv -Tf .current.rb current`, then hold the bad one back with `echo "<bad version> <installed plugin version> manual" > ~/.cache/chrome-shared/engine-failed` (README, *Engine updates*). Ask the user first: the engine is shared by all sessions.
 >
 > The generic steps below come from the original chrome-devtools-mcp plugin and apply mainly when the shared setup is disabled or when diagnosing a plain (non-shared) configuration.
 
