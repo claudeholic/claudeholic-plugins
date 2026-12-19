@@ -1,0 +1,82 @@
+package main
+
+// Pairing output for a bridge that runs detached, without a terminal.
+//
+// The upstream bridge prints only the first QR code to stdout. WhatsApp rotates
+// the code every ~20 s, so a bridge started in the background (its stdout goes to
+// a log file) could never be paired. These helpers write every current code to
+// files in ./pairing/ (relative to the bridge's working directory, next to
+// ./store/), where another program (the plugin's `whatsapp-ctl pair`) shows it:
+//
+//	pairing/qr.txt           raw QR payload
+//	pairing/qr-terminal.txt  half-block rendering for a terminal
+//	pairing/qr.png           image to open in a viewer
+//	pairing/link-code.txt    linking code (when started with --pair-phone)
+//	pairing/status.txt       "waiting", "success" or "timeout"
+//
+// Files are written atomically (temp file + rename), so a reader never sees half
+// a file. They are removed after a successful pairing.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/mdp/qrterminal"
+	"rsc.io/qr"
+)
+
+const pairingDir = "pairing"
+
+func writeFileAtomic(name string, data []byte) error {
+	if err := os.MkdirAll(pairingDir, 0o700); err != nil {
+		return err
+	}
+	path := filepath.Join(pairingDir, name)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// writePairingQR stores the current QR code in every form the plugin needs.
+func writePairingQR(code string) error {
+	var sb strings.Builder
+	qrterminal.GenerateHalfBlock(code, qrterminal.L, &sb)
+	if err := writeFileAtomic("qr-terminal.txt", []byte(sb.String())); err != nil {
+		return err
+	}
+	c, err := qr.Encode(code, qr.L)
+	if err != nil {
+		return err
+	}
+	c.Scale = 8
+	if err := writeFileAtomic("qr.png", c.PNG()); err != nil {
+		return err
+	}
+	if err := writeFileAtomic("qr.txt", []byte(code+"\n")); err != nil {
+		return err
+	}
+	return writePairingStatus("waiting")
+}
+
+// writePairingLinkCode stores the typed linking code (--pair-phone flow).
+func writePairingLinkCode(code string) error {
+	if err := writeFileAtomic("link-code.txt", []byte(code+"\n")); err != nil {
+		return err
+	}
+	return writePairingStatus("waiting")
+}
+
+func writePairingStatus(status string) error {
+	return writeFileAtomic("status.txt", []byte(status+"\n"))
+}
+
+// clearPairingCodes removes stale codes and leaves the final status.
+func clearPairingCodes(status string) {
+	for _, n := range []string{"qr.txt", "qr-terminal.txt", "qr.png", "link-code.txt"} {
+		_ = os.Remove(filepath.Join(pairingDir, n))
+	}
+	_ = writePairingStatus(status)
+}

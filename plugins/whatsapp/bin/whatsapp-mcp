@@ -1,0 +1,98 @@
+#!/bin/bash
+# Wrapper of the WhatsApp plugin MCP server (Linux/macOS) - from the skill template `wrapper.sh`.
+# plugin.json: "command": "${CLAUDE_PLUGIN_ROOT}/bin/whatsapp-mcp", env PLUGIN_DATA=${CLAUDE_PLUGIN_DATA}.
+#
+# IMPORTANT: stdin/stdout of this script are the MCP channel with Claude Code. Nothing but the stub may
+# write there - every helper has stdout/stderr in a log and stdin from /dev/null. The script ends with
+# `exec`, so the PID of the session's MCP server is the stub itself and Claude Code's signals
+# (SIGINT -> SIGTERM -> SIGKILL) hit it, not bash.
+#
+# Everything before `exec` delays the session start (MCP_TIMEOUT, default 30 s): only checks and
+# detached starts here, never installs.
+
+set -u
+
+NAME="whatsapp-plugin"
+PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERSION="$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "$PLUGIN_ROOT/.claude-plugin/plugin.json" \
+  2>/dev/null | head -n1 | sed 's/.*"\([^"]*\)"$/\1/')"
+VERSION="${VERSION:-0.0.0}"
+
+# Shared state for all sessions and versions: fixed path (NOT ${CLAUDE_PLUGIN_ROOT}, NOT $XDG_RUNTIME_DIR).
+STATE_DIR="${WAPLUGIN_STATE:-${HOME}/.cache/${NAME}}"
+# Persistent data (config.env, store of a plugin-managed bridge). Not ${CLAUDE_PLUGIN_DATA}: that is
+# deleted by `claude plugin uninstall`, and a paired WhatsApp session + history cannot be recreated.
+# The engine venv and bridge binaries DO live in ${CLAUDE_PLUGIN_DATA} (recreatable).
+DATA_DIR="${WAPLUGIN_HOME:-${HOME}/.local/share/${NAME}}"
+LOG="${STATE_DIR}/wrapper.log"
+
+mkdir -p "$STATE_DIR" "$DATA_DIR" 2>/dev/null
+chmod 700 "$STATE_DIR" 2>/dev/null
+
+log() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >>"$LOG" 2>/dev/null; }
+if [ "$(stat -c %s "$LOG" 2>/dev/null || stat -f %z "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+  mv -f "$LOG" "$LOG.1" 2>/dev/null
+fi
+
+# Remember where ${CLAUDE_PLUGIN_DATA} is, for `whatsapp-ctl setup` run from a plain terminal.
+if [ -n "${PLUGIN_DATA:-}" ] && [ "${PLUGIN_DATA#*\$\{}" = "$PLUGIN_DATA" ]; then
+  printf '%s\n' "$PLUGIN_DATA" >"$STATE_DIR/plugin-data.path.tmp.$$" 2>/dev/null \
+    && mv -f "$STATE_DIR/plugin-data.path.tmp.$$" "$STATE_DIR/plugin-data.path" 2>/dev/null
+fi
+
+# Signature of messages written by the AI: userConfig `ai_signature` (plugin.json passes it as
+# WAPLUGIN_SIGNATURE). Recorded for the shared engine (tool search_address_book) and `whatsapp-ctl
+# signature`; an unset/unsubstituted value removes the record, so the default "Claude" applies.
+SIG="${WAPLUGIN_SIGNATURE:-}"
+SIG="${SIG#"${SIG%%[![:space:]]*}"}"; SIG="${SIG%"${SIG##*[![:space:]]}"}"
+case "$SIG" in
+  ''|'${'*) rm -f "$STATE_DIR/signature" 2>/dev/null ;;
+  *) if [ "${#SIG}" -le 64 ] && [ "$(cat "$STATE_DIR/signature" 2>/dev/null)" != "$SIG" ]; then
+       printf '%s\n' "$SIG" >"$STATE_DIR/signature.tmp.$$" 2>/dev/null \
+         && mv -f "$STATE_DIR/signature.tmp.$$" "$STATE_DIR/signature" 2>/dev/null
+     fi ;;
+esac
+
+# --- resource: the WhatsApp bridge (permanent: it receives messages in the background) -------------
+# Only a bridge this plugin manages (config MODE=managed) is ever started here; an external bridge
+# (one that was running before setup) is never touched. whatsapp_ctl.py takes a kernel lock that the
+# bridge inherits (singleton), starts it detached with an explicit cwd and log, and returns at once.
+# `( ... & )` = double fork: the helper is not left as a zombie child of the stub.
+if grep -q '^MODE=managed$' "$DATA_DIR/config.env" 2>/dev/null; then
+  ( python3 "$PLUGIN_ROOT/lib/whatsapp_ctl.py" ensure-bridge --quiet \
+      >>"$STATE_DIR/ctl.log" 2>&1 </dev/null & )
+fi
+
+# --- engine: original server; engine_launcher.py decides at every engine start (ready -> exec into the
+# venv interpreter, not ready -> stub with setup instructions). Not `uv run` (resident launcher).
+ENGINE=( python3 "$PLUGIN_ROOT/lib/engine_launcher.py" )
+
+# Fingerprint for the initialize/tools-list cache: plugin version + checksum of the bundled tool list.
+# The version alone is not enough: a plugin loaded in place from a directory marketplace can change
+# without a version bump, and a cache seeded from an older tool list would hide new tools for good.
+LISTSUM="$(cksum <"$PLUGIN_ROOT/server/mcp-lists.json" 2>/dev/null | cut -d' ' -f1)"
+FINGERPRINT="${VERSION}-${LISTSUM:-0}"
+
+# Seed the caches from the plugin (server/mcp-lists.json, generated from the real engine at build time),
+# so that even the very first session start wakes neither the daemon nor the engine.
+FP="$(printf '%s' "$FINGERPRINT" | tr -c 'A-Za-z0-9._-' '_')"
+if [ ! -s "$STATE_DIR/list-cache.$FP.json" ] && [ -s "$PLUGIN_ROOT/server/mcp-lists.json" ]; then
+  python3 - "$PLUGIN_ROOT/server/mcp-lists.json" "$STATE_DIR" "$FINGERPRINT" "$FP" <<'PY' >>"$LOG" 2>&1
+import json, os, sys
+src, sd, fp, fps = sys.argv[1:5]
+d = json.load(open(src))
+for name, data in (('list-cache.%s.json' % fps, {'fingerprint': fp, 'lists': {k: v for k, v in d.items() if k != 'initialize'}}),
+                   ('init-cache.%s.json' % fps, {'fingerprint': fp, 'result': d.get('initialize')})):
+    p = os.path.join(sd, name)
+    if os.path.exists(p) or not data.get('lists', data.get('result')):
+        continue
+    tmp = '%s.%d.tmp' % (p, os.getpid())
+    json.dump(data, open(tmp, 'w'))
+    os.replace(tmp, p)
+PY
+fi
+
+exec python3 "$PLUGIN_ROOT/bin/mux_stub.py" \
+  --name "whatsapp" --state-dir "$STATE_DIR" --version "$VERSION" --fingerprint "$FINGERPRINT" \
+  --daemon "$PLUGIN_ROOT/bin/mux_daemon.py" --engine-cwd "$DATA_DIR" \
+  -- "${ENGINE[@]}"

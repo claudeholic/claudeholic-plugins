@@ -1,0 +1,33 @@
+{
+  "name": "whatsapp",
+  "displayName": "WhatsApp",
+  "version": "0.2.1",
+  "description": "WhatsApp tools (read chats, find recipients in the phone's address book, send messages) for Claude Code on Linux/macOS: one shared server process for all sessions, no orphaned processes, the WhatsApp bridge as a single background process managed by the plugin. Setup, pairing and moving an existing bridge through the bundled skill.",
+  "author": {
+    "name": "claudeholic"
+  },
+  "license": "MIT",
+  "keywords": [
+    "whatsapp",
+    "mcp",
+    "messaging"
+  ],
+  "mcpServers": {
+    "whatsapp": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/whatsapp-mcp",
+      "args": [],
+      "env": {
+        "PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}",
+        "WAPLUGIN_SIGNATURE": "${user_config.ai_signature}"
+      }
+    }
+  },
+  "userConfig": {
+    "ai_signature": {
+      "type": "string",
+      "title": "AI signature",
+      "description": "Name the AI signs WhatsApp messages with (last line of every message it sends; it also introduces itself with it). Default: Claude.",
+      "default": "Claude"
+    }
+  }
+}

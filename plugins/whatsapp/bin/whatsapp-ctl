@@ -1,0 +1,3 @@
+#!/bin/sh
+# whatsapp-ctl - on the Bash tool's PATH while the plugin is enabled (plugin bin/ directory).
+exec python3 "$(dirname "$0")/../lib/whatsapp_ctl.py" "$@"

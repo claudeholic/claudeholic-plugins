@@ -1,0 +1,144 @@
+# WhatsApp plugin for Claude Code (shared server)
+
+The WhatsApp MCP server ([verygoodplugins/whatsapp-mcp](https://github.com/verygoodplugins/whatsapp-mcp),
+fork `claudeholic/whatsapp-mcp`, branch `feat/group-participants-contact-name-resolution`, commit `d86b98b`
+plus two local commits, see "Source") packaged so that any number of Claude Code sessions share **one**
+server process, no process outlives its session, and nothing heavy starts until a WhatsApp tool is used.
+
+Tools (the 14 of the original server plus one): search_address_book (added by the plugin, see below),
+search_contacts, get_contact, list_messages, list_chats, get_chat, get_direct_chat_by_contact,
+get_contact_chats, get_last_interaction, get_message_context, send_message, send_reaction, send_file,
+send_audio_message, download_media - visible as `mcp__plugin_whatsapp_whatsapp__<tool>`.
+
+## Sending on the user's behalf
+
+- `search_address_book(query)` (`lib/address_book.py`, also `whatsapp-ctl find-contact NAME`): recipient
+  lookup in the phone's address book (whatsmeow_contacts.full_name/first_name), separated from
+  self-chosen WhatsApp profile names (push_name, business_name). Groups: `in_address_book`,
+  `profile_name_only`, `saved_under_other_name`; `@lid` entries are merged with the phone-number entry
+  through whatsmeow_lid_map; case- and diacritics-insensitive; read-only (`mode=ro`).
+- AI signature: plugin option `ai_signature` (`userConfig`, default `Claude`; change with
+  `/plugin configure whatsapp@<marketplace>`, `/config`, or `claude plugin configure ... --values-stdin`;
+  stored by Claude Code in `pluginConfigs` of settings.json). Reaches the skill text
+  (`${user_config.ai_signature}`) and the MCP server env (`WAPLUGIN_SIGNATURE`), which the session wrapper
+  records in `~/.cache/whatsapp-plugin/signature` for the shared engine and `whatsapp-ctl signature`.
+  Claude Code substitutes the skill placeholder only for a saved value (the default is applied only to the
+  MCP env), so with the setting unset the skill shows the literal placeholder; its text says that this
+  means `Claude`. The recorded file is shared by all sessions: the last started session wins.
+- The skill `skills/whatsapp/SKILL.md` holds the rules: signature line in every message, introduction in
+  the first message to a person, recipient only from the address book, decision table, `@lid` is not a
+  number, ask when in doubt.
+
+## Supported systems
+
+| System | Status |
+|---|---|
+| Linux (Debian 12 tested) | supported, tested with probes |
+| WSL 2 (Ubuntu/Debian) with `claude` run in the WSL terminal | intended to work (same Linux code); not run on WSL |
+| Claude Desktop app, WSL session | no - Claude Code docs: plugins are not available in Desktop WSL sessions |
+| macOS | not tested; the code avoids Linux-only tools except `/proc` (status/detection only) |
+| native Windows | not supported (Unix sockets, fcntl, setsid, bash wrapper) |
+
+## Processes (roles)
+
+| Role | Process | How many | Started by | Ends |
+|---|---|---|---|---|
+| Session stub (the "MCP server" Claude Code sees) | `python3 bin/mux_stub.py` (via `bin/whatsapp-mcp`, which `exec`s it) | 1 per session, ~12 MB | Claude Code | stdin EOF, SIGINT/SIGTERM/SIGHUP, or parent change (checked every 30 s) |
+| Mux daemon | `python3 bin/mux_daemon.py` | 1 per user | first stub that needs work (with the command of the CURRENT version, see "Versions") | 10 min without stubs while the engine sleeps; yields to the current plugin version as soon as no call is in progress; `whatsapp-ctl reload` |
+| Engine | `<venv>/bin/python lib/engine_main.py` (original `server/main.py`, run in-process) | 1 per user, ~64 MB | daemon, on the first real request (`tools/call`) | after 2 h without tool calls (`MUX_ENGINE_IDLE_MS`), stdin EOF, or SIGTERM (immediately - upstream's handler that ignored SIGTERM is replaced) |
+| Bridge (resource, permanent) | `whatsapp-bridge` (Go) | 1 per user | **external mode:** whoever ran it before (the plugin never starts/stops it); **managed mode:** `whatsapp-ctl` (from the session wrapper and from the engine launcher, singleton by flock inherited by the bridge) | never with a session; `whatsapp-ctl stop` on the user's request |
+
+## Versions (0.2.0 and later)
+
+- Every stub writes `~/.cache/whatsapp-plugin/current.json` (version, start time, daemon command) when it
+  starts and pokes a running daemon (`mux/hello` with `announce`, never starts anything). The **most
+  recently started session** defines the current version - after an update *or* after going back to an
+  older version (`/reload-plugins` or a new session).
+- A daemon of another version yields as soon as no call is in progress (no more waiting up to 2 h for the
+  engine to sleep); a call in flight is finished first. The next call starts the daemon from
+  `current.json`, so a session that was not reloaded also gets the current version.
+- Stubs older than 0.2.0 do not write `current.json`; the daemon reads their start time through
+  `SO_PEERCRED` + `/proc` (Linux), so going back to 0.1.x works too (the 0.2.0 daemon serves the first call
+  and yields). A running **0.1.x daemon** cannot yield early (its code waits for the engine to sleep):
+  after updating from 0.1.x run `whatsapp-ctl reload` once.
+- `whatsapp-ctl reload` asks a >= 0.2.0 daemon to exit when idle (`mux/yield`), `--force` = SIGTERM.
+- The tool-list cache key is `<version>-<cksum of server/mcp-lists.json>`.
+
+Startup without tool use answers `server/discover`, `initialize`, `ping` and the four `*/list` methods
+from caches seeded from `server/mcp-lists.json` - the daemon and the engine are not started.
+
+`lib/engine_launcher.py` is the engine command the daemon runs: it reads `config.env` at every engine
+start and `exec`s the venv interpreter (no resident launcher). Before setup it serves the same tool list
+and answers every call with setup instructions; once setup/pairing is complete it exits after one call, so
+the next call gets the real engine.
+
+| What died | What happens |
+|---|---|
+| engine | in-flight requests get an error, the next request starts a new engine |
+| daemon | stubs return an error for in-flight requests; the next request starts a new daemon; the engine gets EOF and exits (tested) |
+| session (killed) | stub sees EOF (or parent change within 30 s) and exits |
+| managed bridge | the next session start or engine start launches it again; reading tools keep working from SQLite meanwhile |
+| external bridge | sending fails until its owner restarts it; the plugin only reports it (`whatsapp-ctl status`) |
+
+## Variant and data
+
+Variant A of the skill (stub + daemon + engine over stdio): the engine is stateless between calls (SQLite
+reads + bridge REST), does not use roots/sampling/elicitation. The bridge is a **permanent** resource (it
+receives messages in the background), so it is never put to sleep.
+
+| What | Where | Why |
+|---|---|---|
+| plugin code | `${CLAUDE_PLUGIN_ROOT}` | read-only, changes with every version |
+| engine venv, built bridge binaries | `${CLAUDE_PLUGIN_DATA}/venv`, `${CLAUDE_PLUGIN_DATA}/bridge-bin/<hash>/` | recreatable; removed by `claude plugin uninstall` |
+| config.env, managed bridge store (paired session, message history, media) | `~/.local/share/whatsapp-plugin/` (store: `bridge/store`) | cannot be recreated - survives uninstall on purpose (`${CLAUDE_PLUGIN_DATA}` is deleted by `claude plugin uninstall` unless `--keep-data`) |
+| socket, locks, caches, logs (1 MB rotation; bridge log 10 MB copy-truncate) | `~/.cache/whatsapp-plugin/` | shared by all sessions and versions |
+
+External mode (a bridge already running on the computer): `whatsapp-ctl setup` finds it through `/proc`
+(process named `whatsapp-bridge*`, store = its working directory + `/store`) and only reads its databases
+and calls its REST API with the token from `<store>/.bridge-token`.
+
+Moving such a bridge under the plugin (managed mode, no re-pairing): `whatsapp-ctl migrate-store <store>
+--dry-run`, then `--yes`. It copies media and other files while the old bridge runs, stops the old bridge
+(SIGTERM, waits for exit), copies `messages.db` and `whatsapp.db` with the SQLite online backup API (as
+`sqlite3 .backup`; the system `sqlite3` CLI is not needed), checks `integrity_check` and row counts,
+switches `config.env` to `MODE=managed` (old config kept), starts the plugin's bridge on the copy (point of
+no return) and restarts the mux daemon. A failure before the new bridge runs rolls back automatically
+(config restored, old bridge restarted with its binary, arguments, directory and log). If the new bridge
+exits before opening its port but after using the copy (copied `whatsapp.db` changed or a WhatsApp
+connection in its log - the bridge connects before it opens the port), there is no automatic rollback:
+the old keys may be outdated. The old bridge's environment is kept in memory for the rollback only, never
+logged. After success it lists standalone `whatsapp-mcp-server` processes still running (sessions from
+before the plugin, reading the old store). The old store is only read; afterwards it is an outdated copy
+that must not be used by a bridge again.
+
+## Setup and pairing
+
+See `skills/whatsapp/SKILL.md` (the agent follows it). In short:
+`whatsapp-ctl setup --plugin-data "${CLAUDE_PLUGIN_DATA}"`, then for a new bridge `whatsapp-ctl pair`.
+Needs `python3`; `uv` (or Python >= 3.11 with venv); for a new bridge also Go >= 1.21 and gcc.
+
+## Testing a copy of the plugin
+
+A session started with `--plugin-dir <copy>` on the real `~/.cache/whatsapp-plugin` becomes the "current
+version" and switches the shared daemon of ALL sessions to the copy's code. Test copies with their own
+state and data directories, e.g. `claude --plugin-dir <copy> --settings
+'{"env":{"WAPLUGIN_STATE":"<dir>/state","WAPLUGIN_HOME":"<dir>/data"}}'`.
+
+## Removing everything
+
+1. `whatsapp-ctl stop` (managed bridge only), `whatsapp-ctl reload` (stops the daemon).
+2. `claude plugin uninstall whatsapp@<marketplace>` (removes `${CLAUDE_PLUGIN_DATA}`).
+3. `rm -rf ~/.cache/whatsapp-plugin` and - only if the WhatsApp link and history are no longer needed -
+   `~/.local/share/whatsapp-plugin` (then also remove the linked device in WhatsApp on the phone).
+
+## Source
+
+- `server/` - `whatsapp-mcp-server/` at `d86b98b` unchanged (MIT, `server/LICENSE`); `requirements.txt`
+  exported from its `uv.lock`; `mcp-lists.json` generated from the running engine.
+- `bridge/` - `whatsapp-bridge/` at `d86b98b` + local commits `c31dade` (go.mod/go.sum: whatsmeow
+  2026-10-07, the versions the bridge on the author's machine runs with) and `c58e516` (`pairing.go`:
+  every QR/linking code written to `./pairing/`, so a detached bridge can be paired). Tests are not copied.
+- `bin/mux_stub.py`, `bin/mux_daemon.py` - templates of the skill `wspoldzielony-serwer-mcp` (state of
+  18.12.2026) with the 0.2.0 changes: version record + announce + daemon command from the record (stub);
+  yield to the current version when idle, legacy stubs via SO_PEERCRED, `mux/yield`, engine stop by stdin
+  close + SIGTERM (daemon). Candidates for the skill templates.
