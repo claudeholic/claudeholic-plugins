@@ -21,7 +21,6 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
-	"github.com/mdp/qrterminal"
 
 	"bytes"
 
@@ -2433,12 +2432,9 @@ func main() {
 	client.AddEventHandler(func(evt interface{}) {
 		switch v := evt.(type) {
 		case *events.PairSuccess:
-			logger.Infof("✓ Paired successfully (linking code flow)")
+			logger.Infof("✓ Paired successfully")
 			clearPairingCodes("success")
-			select {
-			case connected <- true:
-			default:
-			}
+			signalConnected(connected)
 		case *events.Message:
 			// Process regular messages
 			handleMessage(client, messageStore, v, logger)
@@ -2617,24 +2613,7 @@ func main() {
 
 				// Print every QR code (WhatsApp rotates them) and keep the current one
 				// in ./pairing/ so a detached bridge can be paired (see pairing.go).
-				for evt := range qrChan {
-					if evt.Event == "code" {
-						fmt.Println("\nScan this QR code with your WhatsApp app:")
-						qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
-						fmt.Println("\nWaiting for QR code scan...")
-						if err := writePairingQR(evt.Code); err != nil {
-							logger.Warnf("Could not write pairing QR files: %v", err)
-						}
-					} else if evt.Event == "success" {
-						clearPairingCodes("success")
-						connected <- true
-						break
-					} else if evt.Event == "timeout" {
-						clearPairingCodes("timeout")
-						logger.Warnf("QR code timed out")
-						break
-					}
-				}
+				showQRCodes(qrChan, connected, logger)
 			}
 
 			// Wait for connection with timeout
@@ -2669,8 +2648,13 @@ func main() {
 
 connectionSuccess:
 
-	// Wait a moment for connection to stabilize
+	// Wait for the connection to stabilize. Right after pairing the server ends the
+	// stream (code 515) and whatsmeow reconnects, which can take longer than the
+	// fixed 2 s this used to wait on a slow machine; give it up to 30 s.
 	time.Sleep(2 * time.Second)
+	for waited := 0; !client.IsConnected() && waited < 28; waited++ {
+		time.Sleep(time.Second)
+	}
 
 	if !client.IsConnected() {
 		logger.Errorf("Failed to establish stable connection")

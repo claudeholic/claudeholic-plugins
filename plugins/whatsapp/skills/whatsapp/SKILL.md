@@ -125,16 +125,25 @@ made the user delete the message - the person it went to was not in the address 
 Do the steps in order; show the user each command's result. Long commands: run them yourself with the
 Bash tool (timeout 10 min), do not ask the user to type them unless noted.
 
-1. `whatsapp-ctl status` - see what is missing.
+**Commands with `sudo` are always typed by the user.** sudo asks for a password in a terminal, and the
+Bash tool has none - running sudo there fails or hangs. Show the user the exact command, ask them to type
+it in a separate terminal window (WSL: the Ubuntu window), wait until they say it is done, then check the
+result yourself (e.g. `whatsapp-ctl status`) and continue.
+
+1. `whatsapp-ctl status` - see what is missing (for a plugin-managed bridge it also lists missing build
+   tools under `bridge build`).
 2. Requirements (Linux, including WSL 2 with Ubuntu/Debian). Check, and ask the user before installing
-   anything with sudo:
+   anything:
    - `python3` (>= 3.8, for the plugin itself) - present on Ubuntu/Debian.
-   - `uv` (recommended; gets Python >= 3.11 for the engine if the system has an older one, e.g. Ubuntu
-     22.04): `curl -LsSf https://astral.sh/uv/install.sh | sh` (no sudo; then use `~/.local/bin/uv` or
-     a new shell). Without uv the system needs Python >= 3.11 and `python3-venv`.
-   - For a bridge managed by the plugin (new, or moved with `migrate-store`): `gcc`
-     (`sudo apt install gcc`) and Go >= 1.21. Debian 12 ships Go 1.19 - too old; install the official
-     build without sudo:
+   - `uv` (recommended): `curl -LsSf https://astral.sh/uv/install.sh | sh` (no sudo; then use
+     `~/.local/bin/uv` or a new shell). The engine needs Python 3.11-3.13 (its pinned dependencies have
+     no ready-made packages for 3.14 yet); setup asks uv for that range, and uv downloads a matching
+     Python by itself when the system has only an older one (Ubuntu 22.04: 3.10) or a newer one (3.14).
+     Without uv the system needs Python 3.11-3.13 and `python3-venv`.
+   - For a bridge managed by the plugin (new, or moved with `migrate-store`): a C compiler with the C
+     library headers - `sudo apt install gcc libc6-dev` (the user types it, see above; without
+     `libc6-dev` the build fails with "stdint.h: No such file or directory") - and Go >= 1.21. Debian 12
+     ships Go 1.19 - too old; install the official build without sudo:
      `curl -LO https://go.dev/dl/go1.26.0.linux-amd64.tar.gz && mkdir -p ~/.local && tar -C ~/.local -xzf go1.26.0.linux-amd64.tar.gz`
      (`arm64` instead of `amd64` on ARM).
 3. Setup (creates the engine environment, builds the bridge if needed, writes the config):
@@ -153,8 +162,10 @@ Bash tool (timeout 10 min), do not ask the user to type them unless noted.
    - Or a linking code instead of QR (ask the user for the phone number with country code, digits only):
      `whatsapp-ctl pair --phone <number> --no-wait` prints an 8-character code; the user enters it in
      WhatsApp > Linked devices > Link a device > "Link with phone number instead".
-   - Check with `whatsapp-ctl status` (`paired yes`, `WhatsApp connected`). History download continues in
-     the background for minutes.
+   - Check with `whatsapp-ctl status` (`paired yes`, `bridge port ... listening`, `WhatsApp connected`).
+     History download continues in the background for minutes. `whatsapp-ctl pair` (without `--no-wait`)
+     itself waits after "PAIRED" until the bridge opens its REST API (needed for sending) and restarts a
+     bridge that hangs without it - no re-pairing.
 5. Repeat the tool call once. If the server shows as failed in `/mcp`, the user selects Reconnect there
    (or starts a new session).
 
@@ -190,5 +201,10 @@ plugin to managing the bridge, **without re-pairing**:
 - `whatsapp-ctl status` - config, engine, bridge port, WhatsApp connection, pairing, signature, current
   plugin version, processes.
 - `whatsapp-ctl logs` - last lines of the plugin logs (`~/.cache/whatsapp-plugin/`).
+- Reading works but sending fails, and `whatsapp-ctl status` shows `bridge port ... NOT listening` with
+  "hung after pairing": bridges built by plugin versions up to 0.2.1 hang like this after a QR pairing.
+  With the user's consent run `whatsapp-ctl start` (it restarts the hung bridge, no re-pairing), then
+  `whatsapp-ctl setup --plugin-data "${CLAUDE_PLUGIN_DATA}"` once to build the fixed bridge (it takes
+  effect at the next bridge start).
 - "WhatsApp not connected" with an external bridge: the plugin cannot fix it; tell the user where the
   bridge runs (STORE_DIR in status) and let them handle it.

@@ -172,6 +172,68 @@ def _ppid(pid):
         return None
 
 
+def plugin_bridge_pids(cfg):
+    """PIDs of the plugin-managed bridge: started from BRIDGE_BIN, or a whatsapp-bridge* process whose working
+    directory is BRIDGE_CWD (also finds a bridge started from an older binary before setup rebuilt it)."""
+    binp = cfg.get('BRIDGE_BIN', '')
+    bcwd = cfg.get('BRIDGE_CWD', '')
+    prefix = os.environ.get('WAPLUGIN_BRIDGE_NAME') or 'whatsapp-bridge'
+    pids = []
+    for pid, argv, cwd in proc_list():
+        if (binp and (argv[0] == binp or (len(argv) > 1 and argv[1] == binp))) or \
+                (bcwd and cwd == bcwd and os.path.basename(argv[0]).startswith(prefix)):
+            pids.append(pid)
+    return pids
+
+
+def proc_age(pid):
+    """Seconds since the process started (Linux /proc); None when unknown."""
+    try:
+        with open('/proc/%d/stat' % pid) as f:
+            start_ticks = int(f.read().rsplit(')', 1)[1].split()[19])
+        with open('/proc/uptime') as f:
+            uptime = float(f.read().split()[0])
+        return uptime - start_ticks / os.sysconf('SC_CLK_TCK')
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+# A paired bridge opens its REST port within seconds after connecting (0.2.2 waits at most ~30 s for a stable
+# connection; 3 connection attempts with pauses take < 1 min). Older than this with the port still closed =
+# hung, see stuck_bridge_pids().
+STUCK_AFTER = 120
+
+
+def stuck_bridge_pids(cfg, min_age=STUCK_AFTER):
+    """PIDs of a plugin bridge that is hung: paired store, process alive for > min_age s, port not listening.
+
+    Bridges built by the plugin up to 0.2.1 hang like this after every QR pairing (a blocking channel send
+    in the bridge; fixed in bridge/pairing.go in 0.2.2): they keep receiving messages and the history, but
+    never open the REST API, so sending fails until the bridge is restarted. A restart needs no re-pairing."""
+    if cfg.get('MODE') != 'managed' or c.port_open(cfg.get('BRIDGE_PORT', '8080')):
+        return []
+    if not c.store_paired(cfg.get('STORE_DIR', '')):
+        return []
+    return [p for p in plugin_bridge_pids(cfg) if (proc_age(p) or 0) > min_age]
+
+
+def restart_bridge(cfg, pids, wait_exit=20):
+    """SIGTERM the given plugin bridge processes, wait for their exit, start the bridge again (paired)."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + wait_exit
+    while time.time() < deadline and any(os.path.exists('/proc/%d' % p) and not _zombie(p) for p in pids):
+        time.sleep(0.25)
+    left = [p for p in pids if os.path.exists('/proc/%d' % p) and not _zombie(p)]
+    if left:
+        return 'old bridge %s did not exit within %d s after SIGTERM; not started again' % (left, wait_exit)
+    c.log('ctl', 'restarted hung bridge', pids)
+    return c.start_bridge(cfg, wait=30)
+
+
 def run(cmd, cwd=None, env=None, quiet=False):
     if not quiet:
         out('  $', ' '.join(cmd))
@@ -182,13 +244,30 @@ def run(cmd, cwd=None, env=None, quiet=False):
     return p.returncode, text
 
 
-def python_ok(exe):
+# Engine Python: >= 3.11 (the server's requires-python) and < 3.14, because the pinned requirements.txt
+# (exported from server/uv.lock) has pydantic-core 2.33.0, whose wheels stop at CPython 3.13; on 3.14 pip/uv
+# fall back to the sdist, which needs a Rust toolchain and fails on a fresh system. Raise PY_MAX together
+# with the pins.
+PY_MIN = (3, 11)
+PY_MAX = (3, 14)  # exclusive
+PY_RANGE = '>=%d.%d,<%d.%d' % (PY_MIN + PY_MAX)  # uv --python request (version specifier)
+PY_RANGE_TEXT = '%d.%d-%d.%d' % (PY_MIN + (PY_MAX[0], PY_MAX[1] - 1))
+
+
+def python_version(exe):
+    """(major, minor) of an interpreter, None when it does not run."""
     try:
-        r = subprocess.run([exe, '-c', 'import sys; print(sys.version_info >= (3, 11))'],
+        r = subprocess.run([exe, '-c', 'import sys; print("%d %d" % sys.version_info[:2])'],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
-        return r.stdout.decode().strip() == 'True'
-    except (OSError, subprocess.SubprocessError):
-        return False
+        major, minor = r.stdout.decode().split()
+        return int(major), int(minor)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def python_ok(exe):
+    v = python_version(exe)
+    return v is not None and PY_MIN <= v < PY_MAX
 
 
 # ---- setup ----------------------------------------------------------------------------------------
@@ -207,9 +286,19 @@ def setup_venv(pdata):
     except OSError:
         pass
     uv = shutil.which('uv')
+    if os.path.isfile(py) and not python_ok(py):
+        # E.g. a venv left by an earlier setup that took Python 3.14 and then failed to install the
+        # dependencies: reusing it would fail the same way. The venv is recreatable plugin data.
+        v = python_version(py)
+        out('engine venv: Python %s is outside %s - recreating %s' % ('.'.join(map(str, v)) if v else '?',
+                                                                       PY_RANGE_TEXT, venv))
+        shutil.rmtree(venv, ignore_errors=True)
     if not os.path.isfile(py):
         if uv:
-            code, _ = run([uv, 'venv', '--python', '>=3.11', venv])
+            # A version range, not ">=3.11": uv would take the newest Python it finds (a system 3.14) and
+            # pydantic-core has no wheel for it. uv uses an installed matching Python (its own or the
+            # system's) and downloads one only when none matches.
+            code, _ = run([uv, 'venv', '--python', PY_RANGE, venv])
         else:
             base = None
             for cand in ([sys.executable] + [shutil.which(n) for n in ('python3.13', 'python3.12', 'python3.11',
@@ -218,7 +307,7 @@ def setup_venv(pdata):
                     base = cand
                     break
             if not base:
-                out('ERROR: need Python >= 3.11 or uv. Easiest: install uv and run setup again:')
+                out('ERROR: need Python %s or uv. Easiest: install uv and run setup again:' % PY_RANGE_TEXT)
                 out('  curl -LsSf https://astral.sh/uv/install.sh | sh   (then open a new shell)')
                 return None
             code, _ = run([base, '-m', 'venv', venv])
@@ -252,6 +341,47 @@ def find_c_compiler():
     return None
 
 
+SUDO_NOTE = ('sudo needs a password typed in a terminal (it does not work through an agent\'s shell) - type it '
+             'yourself in a separate terminal window')
+
+
+def c_headers_ok(cc):
+    """(ok, detail): can `cc` find the C library headers cgo needs? gcc without libc6-dev (seen on a fresh
+    WSL Ubuntu) fails the bridge build with "stdint.h: No such file or directory"."""
+    src = b'#include <stdint.h>\n#include <stdlib.h>\n#include <pthread.h>\n'
+    try:
+        r = subprocess.run([cc, '-E', '-x', 'c', '-', '-o', os.devnull], input=src, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    lines = r.stdout.decode(errors='replace').strip().splitlines()
+    first = next((ln for ln in lines if 'error' in ln.lower()), lines[0] if lines else '')
+    return r.returncode == 0, first.strip()[:200]
+
+
+def bridge_build_problems():
+    """Missing tools for building the bridge: [] when everything is there, else lines to show (with fixes)."""
+    probs = []
+    go = find_go()
+    ok, gv = go_version_ok(go) if go else (False, None)
+    if not go or not ok:
+        probs.append('Go >= 1.21 is needed once, to build the WhatsApp bridge (found: %s). Debian/Ubuntu '
+                     'packages are often too old. Official tarball, no sudo (amd64; arm64: replace amd64):\n'
+                     '    curl -LO https://go.dev/dl/go1.26.0.linux-amd64.tar.gz && rm -rf ~/.local/go && '
+                     'mkdir -p ~/.local && tar -C ~/.local -xzf go1.26.0.linux-amd64.tar.gz\n'
+                     '  (setup finds ~/.local/go/bin/go without PATH changes)' % (gv or 'none'))
+    cc = find_c_compiler()
+    if not cc:
+        probs.append('no C compiler (the bridge uses SQLite through cgo). Debian/Ubuntu/WSL: '
+                     'sudo apt install gcc libc6-dev  (%s)' % SUDO_NOTE)
+    else:
+        ok, detail = c_headers_ok(cc)
+        if not ok:
+            probs.append('the C compiler %s cannot find the C library headers (stdint.h, pthread.h) cgo needs: %s. '
+                         'Debian/Ubuntu/WSL: sudo apt install libc6-dev  (%s)' % (cc, detail, SUDO_NOTE))
+    return probs
+
+
 def go_version_ok(go):
     """Go >= 1.21 can download the 1.26 toolchain go.mod asks for (GOTOOLCHAIN=auto); older cannot."""
     try:
@@ -281,21 +411,16 @@ def setup_bridge(pdata):
     if os.path.isfile(target):
         out('bridge binary: up to date (%s)' % target)
         return target
+    probs = bridge_build_problems()
+    if probs:
+        for p in probs:
+            out('ERROR: ' + p)
+        out('Then run setup again.')
+        return None
     go = find_go()
-    ok, gv = go_version_ok(go) if go else (False, None)
-    if not go or not ok:
-        out('ERROR: Go >= 1.21 is needed once, to build the WhatsApp bridge (found: %s).' % (gv or 'none'))
-        out('  Debian/Ubuntu packages are often too old. Official tarball (amd64; arm64: replace amd64):')
-        out('    curl -LO https://go.dev/dl/go1.26.0.linux-amd64.tar.gz && rm -rf ~/.local/go && '
-            'mkdir -p ~/.local && tar -C ~/.local -xzf go1.26.0.linux-amd64.tar.gz')
-        out('  then run setup again (it finds ~/.local/go/bin/go without PATH changes).')
-        return None
-    cc = find_c_compiler()
-    if not cc:
-        out('ERROR: no C compiler (the bridge uses SQLite through cgo). Debian/Ubuntu/WSL: sudo apt install gcc')
-        return None
     env = dict(os.environ)
     env['CGO_ENABLED'] = '1'
+    env.setdefault('CC', find_c_compiler())  # the compiler checked above (go would default to gcc)
     env.setdefault('GOTOOLCHAIN', 'auto')  # go.mod needs Go 1.26; auto downloads it into the module cache
     os.makedirs(target_dir, exist_ok=True)
     tmp = target + '.tmp'
@@ -480,8 +605,9 @@ def cmd_pair(a):
         status = (read(os.path.join(pdir, 'status.txt')) or '').strip()
         if status == 'success' or c.store_paired(store):
             out('\nPAIRED. WhatsApp history is being downloaded in the background (can take minutes).')
+            ok = ensure_api_after_pairing(cfg)
             cmd_reload(None, quiet=True)  # a running not-ready engine is replaced on the next call
-            return 0
+            return 0 if ok else 1
         if status == 'timeout':
             out('\nQR code timed out; run `whatsapp-ctl pair` again.')
             return 1
@@ -505,6 +631,37 @@ def cmd_pair(a):
     return 1
 
 
+def ensure_api_after_pairing(cfg, timeout=90):
+    """After pairing: wait until the bridge's REST API (needed for sending) listens. A bridge that keeps running
+    without opening it (binaries built by the plugin up to 0.2.1, see stuck_bridge_pids) is restarted - the
+    same as `whatsapp-ctl stop` + `start`, no re-pairing. A bridge that exited is started again."""
+    port = cfg.get('BRIDGE_PORT', '8080')
+    out('waiting for the bridge REST API on port %s (needed for sending) ...' % port)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if c.port_open(port):
+            out('bridge REST API: listening - sending works.')
+            return True
+        if not plugin_bridge_pids(cfg):
+            break
+        time.sleep(1)
+    pids = plugin_bridge_pids(cfg)
+    if pids:
+        out('the bridge (pid %s) runs but did not open its REST API within %d s - a known hang of bridge '
+            'binaries built by plugin versions up to 0.2.1 (run `whatsapp-ctl setup` to rebuild). Restarting it '
+            '(no re-pairing needed) ...' % (' '.join(map(str, pids)), timeout))
+        st = restart_bridge(cfg, pids)
+    else:
+        out('the bridge exited after pairing; starting it again ...')
+        st = c.start_bridge(cfg, wait=30)
+    out('bridge:', st)
+    if c.port_open(port):
+        out('bridge REST API: listening - sending works.')
+        return True
+    out('WARNING: the bridge REST API is still not listening. Check `whatsapp-ctl status` and `whatsapp-ctl logs`.')
+    return False
+
+
 # ---- start / stop / ensure ------------------------------------------------------------------------
 
 def cmd_ensure(a):
@@ -522,6 +679,12 @@ def cmd_ensure(a):
 def cmd_start(a):
     cfg = c.load_config()
     st = c.start_bridge(cfg, wait=30)
+    if st == 'already-starting-or-running':
+        stuck = stuck_bridge_pids(cfg)
+        if stuck:
+            out('the bridge (pid %s) runs for over %d s without its REST API (hung after pairing, plugin <= 0.2.1 '
+                'bridge build); restarting it - no re-pairing needed' % (' '.join(map(str, stuck)), STUCK_AFTER))
+            st = restart_bridge(cfg, stuck)
     out('bridge:', st)
     return 0 if st in ('running', 'not-managed') or st.startswith('started') else 1
 
@@ -531,8 +694,7 @@ def cmd_stop(a):
     if cfg.get('MODE') != 'managed':
         out('External bridge: the plugin never stops it.')
         return 2
-    binp = cfg.get('BRIDGE_BIN', '')
-    pids = [pid for pid, argv, _ in proc_list() if argv[0] == binp or (len(argv) > 1 and argv[1] == binp)]
+    pids = plugin_bridge_pids(cfg)
     if not pids:
         out('plugin bridge is not running')
         return 0
@@ -1026,6 +1188,21 @@ def cmd_status(a):
             st = (read(os.path.join(c.pairing_dir(cfg), 'status.txt')) or '').strip()
             if st:
                 out('pairing status  %s' % st)
+            if not c.port_open(port):
+                bp = plugin_bridge_pids(cfg)
+                if bp:
+                    out('bridge process  running (pid %s) without its REST API port%s' % (
+                        ' '.join(map(str, bp)), '' if c.store_paired(cfg.get('STORE_DIR', '')) else
+                        ' (waiting for the pairing scan)'))
+                if stuck_bridge_pids(cfg):
+                    out('  -> hung after pairing (bridge built by plugin <= 0.2.1): receiving works, sending does '
+                        'not. Fix: whatsapp-ctl start (restarts it, no re-pairing; with the user\'s consent)')
+    if cfg.get('MODE', 'managed') == 'managed' and not os.path.isfile(cfg.get('BRIDGE_BIN') or ''):
+        probs = bridge_build_problems()
+        out('bridge build    %s' % ('tools present (Go, C compiler, C headers)' if not probs
+                                    else 'MISSING (needed by setup):'))
+        for p in probs:
+            out('  - ' + p)
     out('AI signature    %s' % c.signature())
     try:
         with open(os.path.join(c.state_dir(), 'current.json')) as f:

@@ -18,11 +18,14 @@ package main
 // a file. They are removed after a successful pairing.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/mdp/qrterminal"
+	"go.mau.fi/whatsmeow"
+	waLog "go.mau.fi/whatsmeow/util/log"
 	"rsc.io/qr"
 )
 
@@ -79,4 +82,44 @@ func clearPairingCodes(status string) {
 		_ = os.Remove(filepath.Join(pairingDir, n))
 	}
 	_ = writePairingStatus(status)
+}
+
+// signalConnected reports a successful pairing on the one-slot channel main()
+// waits on, without blocking. Both the PairSuccess event handler and the QR
+// channel's "success" item report the same pairing; whichever comes second must
+// not block. (A blocking send in the QR loop hung main() forever after every QR
+// pairing: the PairSuccess handler is registered before GetQRChannel's handler,
+// so it runs first and fills the slot. Events such as the history sync kept
+// being processed, but the REST API never started until the bridge was
+// restarted.)
+func signalConnected(connected chan<- bool) {
+	select {
+	case connected <- true:
+	default:
+	}
+}
+
+// showQRCodes prints every QR code from whatsmeow's QR channel, keeps the current
+// one in ./pairing/, and returns once the channel reports success or timeout (or
+// is closed).
+func showQRCodes(qrChan <-chan whatsmeow.QRChannelItem, connected chan<- bool, logger waLog.Logger) {
+	for evt := range qrChan {
+		switch evt.Event {
+		case "code":
+			fmt.Println("\nScan this QR code with your WhatsApp app:")
+			qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
+			fmt.Println("\nWaiting for QR code scan...")
+			if err := writePairingQR(evt.Code); err != nil {
+				logger.Warnf("Could not write pairing QR files: %v", err)
+			}
+		case "success":
+			clearPairingCodes("success")
+			signalConnected(connected)
+			return
+		case "timeout":
+			clearPairingCodes("timeout")
+			logger.Warnf("QR code timed out")
+			return
+		}
+	}
 }

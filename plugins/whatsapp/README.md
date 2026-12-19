@@ -115,7 +115,9 @@ that must not be used by a bridge again.
 
 See `skills/whatsapp/SKILL.md` (the agent follows it). In short:
 `whatsapp-ctl setup --plugin-data "${CLAUDE_PLUGIN_DATA}"`, then for a new bridge `whatsapp-ctl pair`.
-Needs `python3`; `uv` (or Python >= 3.11 with venv); for a new bridge also Go >= 1.21 and gcc.
+Needs `python3`; `uv` (or Python 3.11-3.13 with venv; the pinned pydantic-core 2.33.0 has no wheels for
+3.14, so setup asks uv for `>=3.11,<3.14`); for a new bridge also Go >= 1.21, gcc and the C library
+headers (`libc6-dev` on Debian/Ubuntu).
 
 ## Testing a copy of the plugin
 
@@ -138,6 +140,8 @@ state and data directories, e.g. `claude --plugin-dir <copy> --settings
 - `bridge/` - `whatsapp-bridge/` at `d86b98b` + local commits `c31dade` (go.mod/go.sum: whatsmeow
   2026-10-07, the versions the bridge on the author's machine runs with) and `c58e516` (`pairing.go`:
   every QR/linking code written to `./pairing/`, so a detached bridge can be paired). Tests are not copied.
+  0.2.2: QR-loop deadlock after pairing fixed (`pairing.go`: `signalConnected`, `showQRCodes`; test
+  `pairing_test.go`), up to 30 s wait for a stable connection after pairing.
 - `bin/mux_stub.py`, `bin/mux_daemon.py` - templates of the skill `wspoldzielony-serwer-mcp` (state of
   18.12.2026) with the 0.2.0 changes: version record + announce + daemon command from the record (stub);
   yield to the current version when idle, legacy stubs via SO_PEERCRED, `mux/yield`, engine stop by stdin

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.2 - 2026-12-19
+
+Fixes from the first installation on another machine (WSL Ubuntu, fresh install, QR pairing):
+
+- Bridge: after a QR pairing it never opened its REST API (sending failed until `whatsapp-ctl stop` /
+  `start`). The QR loop's blocking send on a one-slot channel that the PairSuccess handler had already
+  filled hung the main goroutine; history and incoming messages were still processed. The send is
+  non-blocking now (`bridge/pairing.go`, regression test `bridge/pairing_test.go`); after pairing the bridge
+  waits up to 30 s (was 2 s) for whatsmeow's reconnect before giving up.
+- `whatsapp-ctl pair` waits after "PAIRED" until the REST API listens and restarts a bridge that hangs
+  without it (binaries built by 0.2.1 and older); `whatsapp-ctl start` restarts such a hung bridge
+  (paired, running > 2 min, port closed); `status` points it out.
+- Engine venv: Python 3.11-3.13 (`uv venv --python ">=3.11,<3.14"`; without uv only such interpreters are
+  taken). uv used to pick a system Python 3.14, for which the pinned pydantic-core 2.33.0 has no wheel, and
+  the source build failed. A venv left with an unsupported Python by an earlier failed setup is recreated.
+- Bridge build: setup checks that the C compiler finds the C library headers (`stdint.h`, `pthread.h`;
+  Debian/Ubuntu package `libc6-dev`) before building; `status` lists missing build tools for a managed
+  bridge without a binary; go build uses the C compiler that was checked.
+- Skill: commands with `sudo` are given to the user to type in a separate terminal window (the Bash tool
+  has no terminal for the password); `libc6-dev` in the requirements; Python range explained; hung bridge
+  in Troubleshooting.
+
 ## 0.2.1 - 2026-12-19
 
 - Skill: with `ai_signature` unset, Claude Code leaves the literal placeholder in the skill text; the text
