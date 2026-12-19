@@ -9,12 +9,14 @@ Adjustments, without changing server/*.py:
    redirected to stderr (-> engine.log) before main.py runs.
 2. One extra tool, `search_address_book` (lib/address_book.py): recipient lookup in the phone's address
    book, as opposed to search_contacts, which mixes address-book names with self-chosen profile names.
+2a. Two group tools (0.3.0), `create_group` and `add_group_participants` (lib/groups.py), which call the
+   bridge endpoints /api/create-group and /api/group-add-participants (bridge/groups.go).
 3. SIGTERM/SIGINT end the process at once. Upstream main.py installs a handler that calls sys.exit(0),
    which under the stdio FastMCP server only raises SystemExit in the main thread while the server keeps
    running in its worker - the process ignored SIGTERM and the daemon had to SIGKILL it after 5 s. The
    engine only reads SQLite (read-only queries) and calls the bridge's REST API, so there is nothing to
    flush: os._exit is safe.
-Both 2 and 3 hook FastMCP.run, which main.py calls last, after registering its tools and handlers.
+2, 2a and 3 hook FastMCP.run, which main.py calls last, after registering its tools and handlers.
 """
 import functools
 import json
@@ -78,6 +80,9 @@ def main():
 
     def run(self, *args, **kwargs):
         self.add_tool(search_address_book, name='search_address_book')
+        import groups
+        self.add_tool(groups.create_group, name='create_group')
+        self.add_tool(groups.add_group_participants, name='add_group_participants')
         signal.signal(signal.SIGTERM, _exit_now)
         signal.signal(signal.SIGINT, _exit_now)
         return original_run(self, *args, **kwargs)

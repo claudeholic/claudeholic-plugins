@@ -1,13 +1,14 @@
 ---
 name: whatsapp
-description: How to send WhatsApp messages on the user's behalf (signature, introducing yourself, choosing the recipient ONLY from the phone's address book) and how to use, set up, pair, move and troubleshoot the WhatsApp tools of the `whatsapp` plugin (mcp__plugin_whatsapp_whatsapp__* - search_address_book, list_chats, list_messages, send_message, ...). Use it BEFORE the first WhatsApp tool call in a session, for every message you send, whenever the user names a recipient ("send it to Anna", "text Mark"), when several contacts share a name, when a WhatsApp tool says "WhatsApp plugin is not ready", when the tools are missing or failed in /mcp, when the user wants to install/set up/pair/link WhatsApp, scan a QR code, move an existing bridge into the plugin, or asks why WhatsApp does not work. PL: "wyślij na WhatsAppie", "napisz do Kasi", "wyślij Oli", "podeślij Markowi", "przeczytaj wiadomości z WhatsAppa", "skonfiguruj WhatsApp", "sparuj WhatsApp", "kod QR WhatsApp", "WhatsApp nie działa", "przenieś most WhatsAppa do pluginu".
+description: How to send WhatsApp messages on the user's behalf (signature, introducing yourself, choosing the recipient ONLY from the phone's address book) and how to use, set up, pair, move and troubleshoot the WhatsApp tools of the `whatsapp` plugin (mcp__plugin_whatsapp_whatsapp__* - search_address_book, list_chats, list_messages, send_message, create_group, ...). Use it BEFORE the first WhatsApp tool call in a session, for every message you send, before creating a WhatsApp group or adding people to one, whenever the user names a recipient ("send it to Anna", "text Mark"), when several contacts share a name, when a WhatsApp tool says "WhatsApp plugin is not ready", when the tools are missing or failed in /mcp, when the user wants to install/set up/pair/link WhatsApp, scan a QR code, move an existing bridge into the plugin, or asks why WhatsApp does not work. PL: "wyślij na WhatsAppie", "napisz do Kasi", "załóż grupę na WhatsAppie", "dodaj Anię do grupy", "wyślij Oli", "podeślij Markowi", "przeczytaj wiadomości z WhatsAppa", "skonfiguruj WhatsApp", "sparuj WhatsApp", "kod QR WhatsApp", "WhatsApp nie działa", "przenieś most WhatsAppa do pluginu".
 ---
 
 # WhatsApp plugin
 
 Tools: `mcp__plugin_whatsapp_whatsapp__<tool>` - search_address_book, search_contacts, get_contact,
 list_messages, list_chats, get_chat, get_direct_chat_by_contact, get_contact_chats, get_last_interaction,
-get_message_context, send_message, send_reaction, send_file, send_audio_message, download_media.
+get_message_context, send_message, send_reaction, send_file, send_audio_message, download_media,
+create_group, add_group_participants.
 
 Helper command: `whatsapp-ctl` (on the Bash tool's PATH while the plugin is enabled; full path
 `${CLAUDE_PLUGIN_ROOT}/bin/whatsapp-ctl`).
@@ -95,6 +96,42 @@ made the user delete the message - the person it went to was not in the address 
   `~/.local/share/whatsapp-mcp/outbox/` (or directories listed in the bridge's `WHATSAPP_MEDIA_ROOTS`) -
   copy the file there first.
 - `send_message` does not return the id of the sent message; find it with `list_messages` if needed.
+
+### Creating a group, adding people to a group
+
+`create_group(name, participants)` and `add_group_participants(group_jid, participants)` act at once and
+cannot be taken back: every person gets a notification, sees the group, its name and the other members'
+phone numbers. Treat them like sending, only stricter:
+
+- **Only on the user's explicit instruction** to create a group / add someone ("create a group with Anna
+  and Mark", "add Kate to the trip group"). Never as a side step of another task, never because it
+  "would be handy".
+- **Every participant from the address book**, exactly as for a recipient (section above):
+  `search_address_book` for each name, only `in_address_book` entries; 0 or 2+ matches, an `@lid`-only
+  entry or an error -> ask, do not guess. A number the user typed is fine.
+- **Confirmation before the call, always** (also when the user said "create it"): show the group name and
+  a numbered list - address-book name + phone number for every person (for adding: also the group name
+  and JID) - and wait until the user confirms that list. Any change of the list means a new confirmation.
+- Name: at most 25 characters (whatsmeow documents a 406 error for longer names); the tool refuses longer
+  ones. Do not add the user's own number - WhatsApp adds the creator by itself.
+- The bridge checks every number with WhatsApp first; if any entry is invalid or not registered, it
+  creates nothing (adds nobody) and lists them (`invalid`, `not_registered`) - tell the user, do not drop
+  people silently and do not retry with a changed list without asking.
+- After success tell the user the group name, its JID and the `not_added` list: people WhatsApp did not
+  add (`error_code`; `add_request` means WhatsApp returned an invitation code instead - the plugin sends
+  no invitations, the user can invite them from the phone). `add_group_participants` skips people already
+  in the group (`skipped`).
+- A message to the new group is a separate step: only if the user asked for one, with `send_message` to
+  the group JID and the usual signature line.
+- `Unknown tool: create_group` (or `add_group_participants`) in the first seconds after a plugin update:
+  the shared server of the previous version was still finishing a hand-over. Wait a few seconds and
+  repeat the call once; nothing was created.
+- An error saying the group **MAY** have been created (no answer in time): do not call the tool again;
+  check `list_chats(query=<group name>)` and tell the user.
+- "The running WhatsApp bridge has no group endpoint": the bridge was built by plugin 0.2.x. Tell the
+  user; with their consent run `whatsapp-ctl setup --plugin-data "${CLAUDE_PLUGIN_DATA}"` (builds the
+  new bridge), then `whatsapp-ctl stop` and `whatsapp-ctl start` (sending stops for a moment, no
+  re-pairing). An external bridge (MODE external in `whatsapp-ctl status`) has to be updated by its owner.
 
 ## How it works (so you do not break it)
 
@@ -206,5 +243,7 @@ plugin to managing the bridge, **without re-pairing**:
   With the user's consent run `whatsapp-ctl start` (it restarts the hung bridge, no re-pairing), then
   `whatsapp-ctl setup --plugin-data "${CLAUDE_PLUGIN_DATA}"` once to build the fixed bridge (it takes
   effect at the next bridge start).
+- `create_group` / `add_group_participants` say the bridge has no group endpoint: see "Creating a group"
+  above (bridge built by plugin 0.2.x; rebuild with setup, then stop/start with the user's consent).
 - "WhatsApp not connected" with an external bridge: the plugin cannot fix it; tell the user where the
   bridge runs (STORE_DIR in status) and let them handle it.

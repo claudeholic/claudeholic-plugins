@@ -42,7 +42,7 @@
     {
       "name": "whatsapp",
       "source": "./plugins/whatsapp",
-      "description": "WhatsApp tools for Claude Code on Linux/macOS: read chats, find recipients in the phone's address book (not WhatsApp profile names), send messages with an AI signature. One shared server process for all sessions, no orphaned processes, the WhatsApp bridge (based on verygoodplugins/whatsapp-mcp, MIT) as a single background process managed by the plugin; setup, pairing and moving an existing bridge through the bundled skill. Not affiliated with WhatsApp or Meta.",
+      "description": "WhatsApp tools for Claude Code on Linux/macOS: read chats, find recipients in the phone's address book (not WhatsApp profile names), send messages with an AI signature, create groups. One shared server process for all sessions, no orphaned processes, the WhatsApp bridge (based on verygoodplugins/whatsapp-mcp, MIT) as a single background process managed by the plugin; setup, pairing and moving an existing bridge through the bundled skill. Not affiliated with WhatsApp or Meta.",
       "category": "productivity",
       "author": {
         "name": "claudeholic"

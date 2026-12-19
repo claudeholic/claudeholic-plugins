@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 - 2026-12-19
+
+WhatsApp groups:
+
+- New tools `create_group(name, participants)` and `add_group_participants(group_jid, participants)`
+  (`lib/groups.py`) and bridge endpoints `POST /api/create-group`, `POST /api/group-add-participants`
+  (`bridge/groups.go`, whatsmeow `CreateGroup` / `UpdateGroupParticipants`, same token + Host check as
+  the other endpoints). All participants are validated and checked with WhatsApp first; nothing is
+  created or changed when an entry is invalid or not registered (the answer lists them). Group name up to
+  25 characters (whatsmeow). Per-participant results: `added`, `not_added` (WhatsApp error code,
+  `add_request`), `skipped` (own number, already members). A timeout answer says the group MAY have been
+  created. The new group is recorded in `messages.db`.
+- Skill: group creation and adding people follow the sending rules - only on the user's explicit
+  instruction, participants only from the address book, confirmation of the numbered list before the
+  call; what to do with `not_added` and with a bridge built by 0.2.x.
+- `server/mcp-lists.json` regenerated (17 tools); the tool-list cache key changes with the version and the
+  list checksum, so sessions started with 0.3.0 see the new tools without waking the engine.
+- After the update a plugin-managed bridge keeps running the 0.2.x binary until `whatsapp-ctl setup`
+  rebuilds it and the bridge is restarted (`whatsapp-ctl stop`, `whatsapp-ctl start`); until then the
+  group tools answer that the bridge has no group endpoint. Other tools are unaffected.
+
 ## 0.2.2 - 2026-12-19
 
 Fixes from the first installation on another machine (WSL Ubuntu, fresh install, QR pairing):

@@ -5,10 +5,11 @@ fork `claudeholic/whatsapp-mcp`, branch `feat/group-participants-contact-name-re
 plus two local commits, see "Source") packaged so that any number of Claude Code sessions share **one**
 server process, no process outlives its session, and nothing heavy starts until a WhatsApp tool is used.
 
-Tools (the 14 of the original server plus one): search_address_book (added by the plugin, see below),
-search_contacts, get_contact, list_messages, list_chats, get_chat, get_direct_chat_by_contact,
-get_contact_chats, get_last_interaction, get_message_context, send_message, send_reaction, send_file,
-send_audio_message, download_media - visible as `mcp__plugin_whatsapp_whatsapp__<tool>`.
+Tools (the 14 of the original server plus three): search_address_book, create_group,
+add_group_participants (added by the plugin, see below), search_contacts, get_contact, list_messages,
+list_chats, get_chat, get_direct_chat_by_contact, get_contact_chats, get_last_interaction,
+get_message_context, send_message, send_reaction, send_file, send_audio_message, download_media - visible
+as `mcp__plugin_whatsapp_whatsapp__<tool>`.
 
 ## Sending on the user's behalf
 
@@ -28,6 +29,29 @@ send_audio_message, download_media - visible as `mcp__plugin_whatsapp_whatsapp__
 - The skill `skills/whatsapp/SKILL.md` holds the rules: signature line in every message, introduction in
   the first message to a person, recipient only from the address book, decision table, `@lid` is not a
   number, ask when in doubt.
+
+## Groups (0.3.0)
+
+- `create_group(name, participants)` and `add_group_participants(group_jid, participants)`
+  (`lib/groups.py`, registered by `lib/engine_main.py`) call the bridge endpoints `POST /api/create-group`
+  and `POST /api/group-add-participants` (`bridge/groups.go`, whatsmeow `CreateGroup` /
+  `UpdateGroupParticipants`), behind the same bearer token + Host allow-list as the other endpoints.
+- Participants: phone numbers with country code (`+`, spaces, dashes, dots, parentheses are ignored),
+  `<number>@s.whatsapp.net` or `<id>@lid`. The bridge validates all entries, drops duplicates and the
+  account's own number (WhatsApp adds the creator), checks the numbers with WhatsApp (`IsOnWhatsApp`) and
+  creates/changes nothing when any entry is invalid (400) or not registered (422). Group name: at most 25
+  characters (limit documented by whatsmeow). `add_group_participants` reads the group first (404/403
+  answers become readable errors) and skips people already in it.
+- Answer: `group_jid`, `added`, `not_added` (WhatsApp's per-participant `error_code`, `add_request` when
+  WhatsApp returned an invitation code - the plugin sends no invitations), `skipped`. A new group is also
+  written to `messages.db` (`chats`), so `list_chats` / `send_message` see it at once.
+- A WhatsApp request gets 45 s (below the REST server's 60 s write timeout); on a timeout the answer says
+  that the group MAY have been created, so that the agent checks instead of retrying.
+- The skill applies the sending rules: only on the user's explicit instruction, participants only from
+  the address book, confirmation of the numbered participant list before every call.
+- Bridges built by 0.2.x lack the endpoints (the tools then say so: `whatsapp-ctl setup` builds the new
+  bridge, which runs after `whatsapp-ctl stop` + `start`); an external bridge has to be rebuilt by its
+  owner from this `bridge/`.
 
 ## Supported systems
 
@@ -136,12 +160,14 @@ state and data directories, e.g. `claude --plugin-dir <copy> --settings
 ## Source
 
 - `server/` - `whatsapp-mcp-server/` at `d86b98b` unchanged (MIT, `server/LICENSE`); `requirements.txt`
-  exported from its `uv.lock`; `mcp-lists.json` generated from the running engine.
+  exported from its `uv.lock`; `mcp-lists.json` generated from the running engine (initialize + the four
+  `*/list` answers, `json.dump(..., indent=1, sort_keys=True)`, no trailing newline).
 - `bridge/` - `whatsapp-bridge/` at `d86b98b` + local commits `c31dade` (go.mod/go.sum: whatsmeow
   2026-10-07, the versions the bridge on the author's machine runs with) and `c58e516` (`pairing.go`:
   every QR/linking code written to `./pairing/`, so a detached bridge can be paired). Tests are not copied.
   0.2.2: QR-loop deadlock after pairing fixed (`pairing.go`: `signalConnected`, `showQRCodes`; test
-  `pairing_test.go`), up to 30 s wait for a stable connection after pairing.
+  `pairing_test.go`), up to 30 s wait for a stable connection after pairing. 0.3.0: group endpoints
+  (`groups.go`, tests `groups_test.go`; one registration line in `main.go`).
 - `bin/mux_stub.py`, `bin/mux_daemon.py` - templates of the skill `wspoldzielony-serwer-mcp` (state of
   18.12.2026) with the 0.2.0 changes: version record + announce + daemon command from the record (stub);
   yield to the current version when idle, legacy stubs via SO_PEERCRED, `mux/yield`, engine stop by stdin

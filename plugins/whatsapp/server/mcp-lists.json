@@ -632,6 +632,56 @@
      "title": "search_address_bookOutput",
      "type": "object"
     }
+   },
+   {
+    "description": "Create a WhatsApp group (this account becomes its admin) with the given participants.\n\n    IRREVERSIBLE for other people: every participant is notified at once and sees the group, its name and\n    the other members' numbers. Call it ONLY when the user explicitly asked to create a group, and ONLY\n    after you showed the user the group name and the numbered list of participants (address-book name +\n    phone number) and the user confirmed exactly that list. Take every participant ONLY from\n    search_address_book (group in_address_book) or from a number the user typed - never from\n    search_contacts, get_contact, list_chats, chat names or WhatsApp profile names. Read the `whatsapp`\n    skill first. Nothing is created when any entry is invalid or not registered on WhatsApp (the answer\n    lists them). After success tell the user the group name, its JID and who was NOT added (not_added).\n    Do not call it again after an error that says the group MAY have been created.\n\n    Args:\n        name: group name, at most 25 characters (whatsmeow documents a 406 error for longer names)\n        participants: phone numbers with country code, digits only (e.g. \"48600100200\"), or JIDs\n                      (\"48600100200@s.whatsapp.net\"; \"<id>@lid\" only when the user confirmed that person).\n                      Do not include this account's own number - WhatsApp adds the creator by itself.\n\n    Returns:\n        success, message, group_jid, name, added, not_added (with error_code), skipped, and on refusal\n        invalid / not_registered.\n    ",
+    "inputSchema": {
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "participants": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Participants",
+       "type": "array"
+      }
+     },
+     "required": [
+      "name",
+      "participants"
+     ],
+     "title": "create_groupArguments",
+     "type": "object"
+    },
+    "name": "create_group"
+   },
+   {
+    "description": "Add people to an existing WhatsApp group of which this account is a member (usually as admin).\n\n    IRREVERSIBLE for other people: the added persons and the group are notified at once. Same rules as\n    create_group: ONLY on the user's explicit instruction, participants ONLY from search_address_book\n    (in_address_book) or numbers the user typed, and ONLY after the user confirmed the group (name + JID)\n    and the numbered list of people to add. People already in the group are skipped. Nobody is added when\n    any entry is invalid or not registered on WhatsApp.\n\n    Args:\n        group_jid: the group's JID ending in @g.us (from list_chats / get_chat, or create_group's answer)\n        participants: phone numbers with country code, digits only, or JIDs (as in create_group)\n\n    Returns:\n        success, message, group_jid, name, added, not_added (with error_code), skipped (already members),\n        and on refusal invalid / not_registered.\n    ",
+    "inputSchema": {
+     "properties": {
+      "group_jid": {
+       "title": "Group Jid",
+       "type": "string"
+      },
+      "participants": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Participants",
+       "type": "array"
+      }
+     },
+     "required": [
+      "group_jid",
+      "participants"
+     ],
+     "title": "add_group_participantsArguments",
+     "type": "object"
+    },
+    "name": "add_group_participants"
    }
   ]
  }

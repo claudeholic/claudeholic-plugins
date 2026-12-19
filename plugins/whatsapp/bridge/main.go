@@ -2302,6 +2302,9 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		}
 	}))
 
+	// Group management (create a group, add participants): groups.go
+	registerGroupRoutes(mux, auth, clientGroupDeps(client, messageStore))
+
 	return mux
 }
 
