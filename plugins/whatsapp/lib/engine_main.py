@@ -17,6 +17,10 @@ Adjustments, without changing server/*.py:
    engine only reads SQLite (read-only queries) and calls the bridge's REST API, so there is nothing to
    flush: os._exit is safe.
 2, 2a and 3 hook FastMCP.run, which main.py calls last, after registering its tools and handlers.
+4. (0.3.1) Planned bridge restart: while `whatsapp-ctl` switches the bridge to a rebuilt binary (marker
+   <state>/bridge-restart, waplugin_common.mark_bridge_restart), calls to the bridge's REST API wait until the
+   switch is over instead of failing; a call refused at connect during the switch (nothing was sent) is made
+   again once the port is back. Hooked into requests.Session.request (requests.post/get use it).
 """
 import functools
 import json
@@ -66,6 +70,40 @@ def search_address_book(query: str) -> str:
     return json.dumps(res, ensure_ascii=False, indent=1)
 
 
+RESTART_WAIT = 180  # longer than a switch normally takes (old bridge exit + new bridge connect), see whatsapp_ctl.py
+
+
+def _hold_during_bridge_restart(base_url):
+    import time
+    import urllib.parse
+    import requests
+    import waplugin_common as c
+    base = base_url.rstrip('/')
+    port = urllib.parse.urlsplit(base).port or 80
+    original = requests.Session.request
+
+    def wait_switch():
+        deadline = time.time() + RESTART_WAIT
+        while c.bridge_restarting() and time.time() < deadline:
+            time.sleep(0.25)
+        c.wait_port(port, 15)
+
+    def request(self, method, url, *args, **kwargs):
+        ours = isinstance(url, str) and url.startswith(base)
+        if ours and c.bridge_restarting():
+            wait_switch()
+        try:
+            return original(self, method, url, *args, **kwargs)
+        except requests.ConnectionError as e:
+            refused = 'NewConnectionError' in repr(e) or 'Connection refused' in str(e)
+            if not (ours and refused and c.bridge_restarting()):
+                raise
+            wait_switch()
+            return original(self, method, url, *args, **kwargs)
+
+    requests.Session.request = request
+
+
 def main():
     sys.path.insert(0, SERVER_DIR)
     sys.path.insert(0, LIB_DIR)
@@ -75,6 +113,7 @@ def main():
     to_stderr = functools.partial(print, file=sys.stderr)
     whatsapp.print = to_stderr
     audio.print = to_stderr
+    _hold_during_bridge_restart(whatsapp.WHATSAPP_API_BASE_URL)
 
     original_run = FastMCP.run
 

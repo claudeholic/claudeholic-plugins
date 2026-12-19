@@ -1,4 +1,4 @@
-"""Group tools added by the plugin (0.3.0): create_group and add_group_participants.
+"""Group tools added by the plugin (0.3.0; bridge upgrade messages 0.3.1): create_group and add_group_participants.
 
 They call the bridge endpoints POST /api/create-group and POST /api/group-add-participants
 (bridge/groups.go) with the same URL and bearer token as the original server's tools
@@ -20,13 +20,39 @@ def _bridge():
     return whatsapp.WHATSAPP_API_BASE_URL.rstrip('/'), whatsapp._bridge_headers()
 
 
+UPGRADE_CMD = ('ask the user for consent (sending pauses for a few seconds, no re-pairing) and run '
+               '`whatsapp-ctl upgrade-bridge` - one command: it builds the new bridge (or says what is missing, '
+               'e.g. Go) and switches to it.')
+
+
 def _old_bridge_message(kind):
-    return ('%s The running WhatsApp bridge has no group endpoint: it was built by plugin version 0.2.x or '
-            'older (or it is an external bridge started outside the plugin). Tell the user. For a bridge the '
-            'plugin manages (`whatsapp-ctl status` shows MODE managed): the setup command from the `whatsapp` '
-            'skill (`whatsapp-ctl setup --plugin-data ...`) builds the new bridge, then - only with the user\'s '
-            'consent, sending stops for a moment - `whatsapp-ctl stop` and `whatsapp-ctl start` switch to it '
-            '(no re-pairing). An external bridge must be rebuilt by its owner.' % NOTHING_DONE[kind])
+    """The bridge answered 404: it runs a binary of plugin 0.2.x (or an external bridge). Since 0.3.1 the plugin
+    switches a bridge it manages to the new binary by itself (whatsapp_ctl.py auto_upgrade); this message says
+    what is happening and, only when that cannot work, the one command to run."""
+    head = ('%s The running WhatsApp bridge is an older version without group support.' % NOTHING_DONE[kind])
+    try:
+        import os
+        import sys
+        import waplugin_common as c
+        cfg = c.load_config()
+        if cfg.get('MODE') != 'managed':
+            return ('%s It is an external bridge (started outside the plugin): only its owner can update it. Tell '
+                    'the user.' % head)
+        if c.upgrade_in_progress():
+            return ('%s The plugin is updating the bridge right now (automatically; usually 1-3 minutes, then a '
+                    'few seconds without sending, no re-pairing). Tell the user, wait about a minute and repeat '
+                    'the call once.' % head)
+        st = c.read_upgrade_status()
+        auto = (cfg.get('BRIDGE_AUTO_UPGRADE') or 'yes').strip().lower() not in ('no', '0', 'false', 'off')
+        if auto and not (st.get('state') == 'failed' and st.get('no_auto')):
+            c.spawn_detached_helper([sys.executable, os.path.join(c.LIB_DIR, 'whatsapp_ctl.py'), 'ensure-bridge',
+                                     '--quiet'])
+            return ('%s The plugin has just started updating it in the background (automatic; usually 1-3 '
+                    'minutes, then a few seconds without sending, no re-pairing). Tell the user, wait about 2 '
+                    'minutes and repeat the call once. If this message comes back, %s' % (head, UPGRADE_CMD))
+    except Exception:  # noqa: BLE001 - fall back to the plain instruction
+        pass
+    return '%s To fix it, %s' % (head, UPGRADE_CMD)
 
 
 def _call(kind, path, payload):

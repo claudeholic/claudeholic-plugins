@@ -273,6 +273,90 @@ def pairing_dir(cfg):
     return os.path.join(cfg.get('BRIDGE_CWD', ''), 'pairing')
 
 
+def wait_port(port, timeout):
+    """Wait until 127.0.0.1:port accepts connections; True when it does within `timeout` seconds."""
+    deadline = time.time() + timeout
+    while True:
+        if port_open(port):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+# ---- planned bridge restart (switch to a rebuilt bridge binary, 0.3.1) ------------------------------
+# While whatsapp_ctl.py switches the plugin-managed bridge to a new binary, its REST port is closed for a few
+# seconds. The marker tells the engine (engine_main.py) that this is planned: a bridge call that gets
+# "connection refused" (nothing was sent) waits for the port and is repeated instead of failing.
+
+def bridge_restart_marker():
+    return os.path.join(state_dir(), 'bridge-restart')
+
+
+def mark_bridge_restart(seconds):
+    try:
+        with open(bridge_restart_marker(), 'w') as f:
+            f.write('%d\n' % int(time.time() + seconds))
+    except OSError:
+        pass
+
+
+def clear_bridge_restart():
+    try:
+        os.remove(bridge_restart_marker())
+    except OSError:
+        pass
+
+
+def bridge_restarting():
+    """True while a planned bridge restart is in progress (marker present and not expired)."""
+    try:
+        with open(bridge_restart_marker()) as f:
+            return time.time() < int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return False
+
+
+def upgrade_status_path():
+    return os.path.join(state_dir(), 'bridge-upgrade.json')
+
+
+def read_upgrade_status():
+    """Last state of the bridge upgrade ({'state', 'detail', 'at', ...}) or {}."""
+    try:
+        with open(upgrade_status_path(), encoding='utf-8') as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_upgrade_status(state, detail='', **extra):
+    data = dict(extra, state=state, detail=detail, at=time.time(), version=plugin_version())
+    path = upgrade_status_path()
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def upgrade_lock_path():
+    return os.path.join(state_dir(), 'bridge-upgrade.lock')
+
+
+def upgrade_in_progress():
+    """True while a bridge upgrade (build or switch, automatic or `whatsapp-ctl upgrade-bridge`) runs: its
+    process holds <state>/bridge-upgrade.lock (released by the kernel when it dies, so never stale)."""
+    probe = Lock(upgrade_lock_path())
+    if probe.acquire():
+        probe.release()
+        return False
+    return True
+
+
 # ---- bridge singleton start (managed mode only) ---------------------------------------------------
 
 class Lock:

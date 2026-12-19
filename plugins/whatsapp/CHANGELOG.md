@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.1 - 2026-12-19
+
+Bridge updates without manual steps, fixes from the 0.3.0 review:
+
+- After a plugin update the plugin-managed bridge is switched to the binary of the new version by itself:
+  `ensure-bridge` (session and engine start) detects a bridge running an older binary, builds the new one
+  in the background and switches when the bridge is idle and connected - a few seconds without sending,
+  no re-pairing. Engines >= 0.3.1 hold bridge calls during the switch. If the new bridge does not come
+  up, the old binary is started again and that binary is not retried automatically. Only the plugin
+  version of the most recently started session does this. `BRIDGE_AUTO_UPGRADE=no` in `config.env` turns
+  it off.
+- New command `whatsapp-ctl upgrade-bridge`: build + switch at once (one command for the user; lists
+  missing build tools such as Go). `status` shows `bridge binary OUTDATED` / `up to date` and the last
+  upgrade; `setup` points to `upgrade-bridge` when the running bridge is older than the one it built.
+- The group tools' answer for an old bridge says whether the update is running (wait and repeat once) or
+  names the single command `whatsapp-ctl upgrade-bridge`.
+- Fix: `whatsapp-ctl stop` returned right after SIGTERM; a `start` right after it found the port of the
+  still exiting bridge open, said "running", and no bridge was left. `stop` now waits for the exit, and
+  `start` waits for a bridge that still holds the bridge lock.
+- Fix: `Unknown tool: create_group` right after an update (the call reached the previous version's daemon
+  during the hand-over). The stub repeats such a call for a tool on its own tool list (up to ~40 s).
+- Skill: plugin updates described for the user in two sentences; `upgrade-bridge` instead of setup + stop
+  + start.
+
 ## 0.3.0 - 2026-12-19
 
 WhatsApp groups:

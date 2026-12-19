@@ -49,9 +49,37 @@ as `mcp__plugin_whatsapp_whatsapp__<tool>`.
   that the group MAY have been created, so that the agent checks instead of retrying.
 - The skill applies the sending rules: only on the user's explicit instruction, participants only from
   the address book, confirmation of the numbered participant list before every call.
-- Bridges built by 0.2.x lack the endpoints (the tools then say so: `whatsapp-ctl setup` builds the new
-  bridge, which runs after `whatsapp-ctl stop` + `start`); an external bridge has to be rebuilt by its
-  owner from this `bridge/`.
+- Bridges built by 0.2.x lack the endpoints. Since 0.3.1 the plugin switches a bridge it manages to the
+  new binary by itself (next section); until then the tools say what is happening. An external bridge has
+  to be rebuilt by its owner from this `bridge/`.
+
+## Bridge updates (0.3.1)
+
+A plugin update can bring new bridge sources, but the running bridge keeps its old binary. The bridge
+binary lives in `${CLAUDE_PLUGIN_DATA}/bridge-bin/<checksum of bridge/*.go, go.mod, go.sum>/`; a bridge
+process running any other binary is outdated (`whatsapp-ctl status`: `bridge binary OUTDATED`).
+
+- Automatic (managed bridge, `ensure-bridge` at every session and engine start, detached): only the
+  plugin version of the most recently started session acts (`current.json`; an older session still open
+  never downgrades the bridge), only for a paired bridge connected to WhatsApp. It builds the binary in
+  the background (`nice 10`, one build at a time: `bridge-build.lock`), waits until the bridge has had no
+  REST connection for 5 s (up to 5 min, otherwise it tries again at the next session start), then
+  switches. `BRIDGE_AUTO_UPGRADE=no` in `config.env` turns it off.
+- `whatsapp-ctl upgrade-bridge`: the same at once, for the user (one command; prints missing build tools).
+- The switch: marker `~/.cache/whatsapp-plugin/bridge-restart` (engines >= 0.3.1 hold bridge calls until
+  the switch is over and repeat a call refused at connect - nothing was sent), `BRIDGE_BIN` in
+  `config.env` set to the new binary, SIGTERM to the old bridge and wait for its exit (never two bridges
+  on one store), start of the new one, wait up to 120 s for its REST port. If it does not come up: it is
+  stopped, the old binary is started again and the automatic upgrade does not retry that binary
+  (`bridge-switch-failed`; every try interrupts WhatsApp for all sessions). Same store, no re-pairing.
+- A bridge that is not running is started with the current binary right away when it is already built.
+- State: `~/.cache/whatsapp-plugin/bridge-upgrade.json` (shown by `status`), lock `bridge-upgrade.lock`
+  (held while an upgrade runs; the group tools use it to say "being updated, wait").
+- `whatsapp-ctl stop` waits for the bridge to exit (up to 30 s). Before 0.3.1 it returned at once, and a
+  `start` right after it saw the still open port of the exiting bridge, said "running" and left no bridge.
+- Version hand-over: the first call of a new tool right after an update could reach the previous
+  version's daemon and get `Unknown tool: X`. The stub now repeats such a call (only for a tool on its
+  own tool list; nothing was executed) for up to ~40 s, until the new daemon answers.
 
 ## Supported systems
 
@@ -70,7 +98,7 @@ as `mcp__plugin_whatsapp_whatsapp__<tool>`.
 | Session stub (the "MCP server" Claude Code sees) | `python3 bin/mux_stub.py` (via `bin/whatsapp-mcp`, which `exec`s it) | 1 per session, ~12 MB | Claude Code | stdin EOF, SIGINT/SIGTERM/SIGHUP, or parent change (checked every 30 s) |
 | Mux daemon | `python3 bin/mux_daemon.py` | 1 per user | first stub that needs work (with the command of the CURRENT version, see "Versions") | 10 min without stubs while the engine sleeps; yields to the current plugin version as soon as no call is in progress; `whatsapp-ctl reload` |
 | Engine | `<venv>/bin/python lib/engine_main.py` (original `server/main.py`, run in-process) | 1 per user, ~64 MB | daemon, on the first real request (`tools/call`) | after 2 h without tool calls (`MUX_ENGINE_IDLE_MS`), stdin EOF, or SIGTERM (immediately - upstream's handler that ignored SIGTERM is replaced) |
-| Bridge (resource, permanent) | `whatsapp-bridge` (Go) | 1 per user | **external mode:** whoever ran it before (the plugin never starts/stops it); **managed mode:** `whatsapp-ctl` (from the session wrapper and from the engine launcher, singleton by flock inherited by the bridge) | never with a session; `whatsapp-ctl stop` on the user's request |
+| Bridge (resource, permanent) | `whatsapp-bridge` (Go) | 1 per user | **external mode:** whoever ran it before (the plugin never starts/stops it); **managed mode:** `whatsapp-ctl` (from the session wrapper and from the engine launcher, singleton by flock inherited by the bridge) | never with a session; `whatsapp-ctl stop` on the user's request; restarted with a new binary after a plugin update (see "Bridge updates") |
 
 ## Versions (0.2.0 and later)
 
@@ -164,7 +192,8 @@ state and data directories, e.g. `claude --plugin-dir <copy> --settings
   `*/list` answers, `json.dump(..., indent=1, sort_keys=True)`, no trailing newline).
 - `bridge/` - `whatsapp-bridge/` at `d86b98b` + local commits `c31dade` (go.mod/go.sum: whatsmeow
   2026-10-07, the versions the bridge on the author's machine runs with) and `c58e516` (`pairing.go`:
-  every QR/linking code written to `./pairing/`, so a detached bridge can be paired). Tests are not copied.
+  every QR/linking code written to `./pairing/`, so a detached bridge can be paired). Upstream tests are
+  not copied (the plugin's own tests are: `pairing_test.go`, `groups_test.go`).
   0.2.2: QR-loop deadlock after pairing fixed (`pairing.go`: `signalConnected`, `showQRCodes`; test
   `pairing_test.go`), up to 30 s wait for a stable connection after pairing. 0.3.0: group endpoints
   (`groups.go`, tests `groups_test.go`; one registration line in `main.go`).

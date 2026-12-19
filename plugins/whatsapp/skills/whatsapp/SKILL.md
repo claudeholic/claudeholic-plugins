@@ -123,15 +123,16 @@ phone numbers. Treat them like sending, only stricter:
   in the group (`skipped`).
 - A message to the new group is a separate step: only if the user asked for one, with `send_message` to
   the group JID and the usual signature line.
-- `Unknown tool: create_group` (or `add_group_participants`) in the first seconds after a plugin update:
-  the shared server of the previous version was still finishing a hand-over. Wait a few seconds and
-  repeat the call once; nothing was created.
+- `Unknown tool: create_group` right after a plugin update is retried by the plugin itself for ~40 s; if
+  it still reaches you, wait a few seconds and repeat the call once (nothing was created).
 - An error saying the group **MAY** have been created (no answer in time): do not call the tool again;
   check `list_chats(query=<group name>)` and tell the user.
-- "The running WhatsApp bridge has no group endpoint": the bridge was built by plugin 0.2.x. Tell the
-  user; with their consent run `whatsapp-ctl setup --plugin-data "${CLAUDE_PLUGIN_DATA}"` (builds the
-  new bridge), then `whatsapp-ctl stop` and `whatsapp-ctl start` (sending stops for a moment, no
-  re-pairing). An external bridge (MODE external in `whatsapp-ctl status`) has to be updated by its owner.
+- "The running WhatsApp bridge is an older version without group support": follow the tool's answer -
+  either the plugin is updating the bridge by itself (wait as it says, then repeat once), or it names
+  one command: with the user's consent run `whatsapp-ctl upgrade-bridge --plugin-data "${CLAUDE_PLUGIN_DATA}"`
+  (Bash timeout 10 min; builds the new bridge or says what is missing, then switches to it - a few
+  seconds without sending, no re-pairing, back to the old bridge if the new one does not start). An
+  external bridge (MODE external in `whatsapp-ctl status`) has to be updated by its owner.
 
 ## How it works (so you do not break it)
 
@@ -144,6 +145,19 @@ phone numbers. Treat them like sending, only stricter:
   error.**
 - After a plugin update (or going back to an older version) the shared processes switch to the version
   of the most recently started session as soon as no call is in progress.
+
+## Plugin updates
+
+What to tell the user (these two sentences are enough): "After an update the plugin brings the WhatsApp
+bridge up to date by itself - it builds the new version in the background and switches to it when nobody
+is sending (a few seconds without sending, no new QR code). If it cannot do that alone (for example Go is
+missing), it says so and one command fixes it: `whatsapp-ctl upgrade-bridge`."
+
+- `whatsapp-ctl status` shows `bridge binary OUTDATED` and what is going on; run
+  `whatsapp-ctl upgrade-bridge --plugin-data "${CLAUDE_PLUGIN_DATA}"` only with the user's consent.
+- A failed switch is rolled back at once and is not retried automatically (each try interrupts WhatsApp
+  for all sessions). `BRIDGE_AUTO_UPGRADE=no` in `~/.local/share/whatsapp-plugin/config.env` turns the
+  automatic switch off.
 - Reading tools work from the local database even when the phone is offline; sending needs the bridge
   connected to WhatsApp.
 
@@ -153,7 +167,8 @@ phone numbers. Treat them like sending, only stricter:
    `mux_stub.py` (`pkill`, `kill`, running the bridge binary yourself). They serve other sessions; a
    second bridge on the same account breaks the WhatsApp link. If something looks wrong: run
    `whatsapp-ctl status`, show the user the result, and stop.
-2. `whatsapp-ctl stop` / `start` / `reload` / `migrate-store` only when the user asks for it.
+2. `whatsapp-ctl stop` / `start` / `reload` / `upgrade-bridge` / `migrate-store` only when the user asks
+   for it (or agrees after you explain why).
 3. Never delete or edit anything in the bridge store (`messages.db`, `whatsapp.db`, `.bridge-token`).
    Deleting `whatsapp.db` un-pairs the account.
 
@@ -243,7 +258,7 @@ plugin to managing the bridge, **without re-pairing**:
   With the user's consent run `whatsapp-ctl start` (it restarts the hung bridge, no re-pairing), then
   `whatsapp-ctl setup --plugin-data "${CLAUDE_PLUGIN_DATA}"` once to build the fixed bridge (it takes
   effect at the next bridge start).
-- `create_group` / `add_group_participants` say the bridge has no group endpoint: see "Creating a group"
-  above (bridge built by plugin 0.2.x; rebuild with setup, then stop/start with the user's consent).
+- `create_group` / `add_group_participants` say the bridge is an older version: see "Plugin updates"
+  above (`whatsapp-ctl upgrade-bridge` with the user's consent, if the plugin does not do it by itself).
 - "WhatsApp not connected" with an external bridge: the plugin cannot fix it; tell the user where the
   bridge runs (STORE_DIR in status) and let them handle it.

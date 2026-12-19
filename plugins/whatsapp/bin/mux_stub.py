@@ -28,6 +28,12 @@ Wersje (od 0.2.0 pluginu WhatsApp; poprawka do szablonu):
 - gdy stub musi uruchomić demona, bierze komendę z current.json (jeśli plik demona istnieje), nie swoją:
   stara sesja bez /reload-plugins uruchamia demona wersji bieżącej, a nie swojej.
 
+Ponowienie „Unknown tool” (0.3.1): tuż po przełączeniu wersji stub nowej wersji może trafić jeszcze do demona
+starej, który przekazuje wywołanie staremu silnikowi i dopiero potem ustępuje — narzędzie dodane w nowej wersji
+dostaje wtedy „Unknown tool: X”. Gdy X jest na liście narzędzi tej wersji (list-cache), stub nie oddaje tego
+błędu, tylko po chwili wysyła wywołanie jeszcze raz (do ~40 s łącznie; nowy demon startuje, gdy stary ustąpi).
+To bezpieczne: nieznane narzędzie niczego nie wykonało.
+
 Kończy się, gdy: stdin się zamknie (normalny koniec sesji), przyjdzie SIGINT/SIGTERM/SIGHUP
 (Claude Code na Linuksie: SIGINT, po 100 ms SIGTERM, po kolejnych 400 ms SIGKILL), albo zmieni się
 rodzic (sesja zginęła, a stdin trzyma ktoś inny). Gdy demon padnie, stub NIE kończy się — oddaje błąd
@@ -38,6 +44,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import signal
 import socket
 import subprocess
@@ -177,6 +184,56 @@ def save_list(method, result):
     write_json(LIST_CACHE, c)
 
 
+RETRY_DELAYS = (1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 8)  # ~40 s łącznie; pierwsze po 1 s: stary demon ustępuje po 0,5 s ciszy
+retries = {}       # json(id) -> liczba ponowień „Unknown tool”
+cancelled = set()  # json(id) anulowanych przez klienta w czasie oczekiwania na ponowienie
+retry_lock = threading.Lock()
+
+
+def own_tools():
+    lst = cached_list('tools/list') or {}
+    return {t.get('name') for t in lst.get('tools') or [] if isinstance(t, dict)}
+
+
+def unknown_tool(msg, name):
+    """True, gdy odpowiedź na tools/call mówi „Unknown tool: <name>” (FastMCP: wynik isError z takim tekstem)."""
+    pat = re.compile(r'Unknown tool:?\s*[\'"]?%s\b' % re.escape(name))
+    err = msg.get('error')
+    if isinstance(err, dict) and pat.search(str(err.get('message', ''))):
+        return True
+    res = msg.get('result')
+    if isinstance(res, dict) and res.get('isError'):
+        return any(isinstance(c, dict) and pat.search(str(c.get('text', ''))) for c in res.get('content') or [])
+    return False
+
+
+def maybe_retry(req, resp):
+    """Zaplanuj ponowienie tools/call po „Unknown tool” na narzędzie tej wersji. True = odpowiedź połknięta."""
+    name = ((req.get('params') or {}).get('name')) if isinstance(req.get('params'), dict) else None
+    if not name or not unknown_tool(resp, name) or name not in own_tools():
+        return False
+    key = json.dumps(req['id'])
+    with retry_lock:
+        n = retries.get(key, 0)
+        if n >= len(RETRY_DELAYS):
+            retries.pop(key, None)
+            return False
+        retries[key] = n + 1
+    log('Unknown tool %s (version hand-over in progress?) - retry %d in %ss' % (name, n + 1, RETRY_DELAYS[n]))
+
+    def again():
+        with retry_lock:
+            if key in cancelled:
+                cancelled.discard(key)
+                retries.pop(key, None)
+                return
+        work.put(req)
+    t = threading.Timer(RETRY_DELAYS[n], again)
+    t.daemon = True
+    t.start()
+    return True
+
+
 class Link:
     """Połączenie z demonem. Odtwarzane przy następnym żądaniu, gdy demon padnie."""
 
@@ -184,7 +241,7 @@ class Link:
         self.sock = None
         self.lock = threading.Lock()
         self.wlock = threading.Lock()
-        self.pending = {}   # json(id) -> metoda
+        self.pending = {}   # json(id) -> (metoda, żądanie albo None)
         self.plock = threading.Lock()
 
     def _connect(self):
@@ -251,10 +308,16 @@ class Link:
                 except ValueError:
                     continue
                 if 'method' not in msg and 'id' in msg:
+                    key = json.dumps(msg['id'])
                     with self.plock:
-                        method = self.pending.pop(json.dumps(msg['id']), None)
+                        method, req = self.pending.pop(key, (None, None))
                     if method in LIST_METHODS and 'result' in msg:
                         save_list(method, msg['result'])
+                    if method == 'tools/call' and req is not None and maybe_retry(req, msg):
+                        continue
+                    with retry_lock:
+                        retries.pop(key, None)
+                        cancelled.discard(key)
                 send_out(msg)
         except OSError:
             pass
@@ -275,7 +338,8 @@ class Link:
         try:
             self.ensure()
             with self.plock:
-                self.pending[json.dumps(msg['id'])] = msg.get('method')
+                self.pending[json.dumps(msg['id'])] = (msg.get('method'),
+                                                       msg if msg.get('method') == 'tools/call' else None)
             self.send(msg)
         except (OSError, RuntimeError) as e:
             with self.plock:
@@ -325,6 +389,11 @@ def handle(msg):
         work.put(msg)  # odpowiedź klienta na żądanie serwera
         return
     if mid is None:
+        if method == 'notifications/cancelled':
+            key = json.dumps((msg.get('params') or {}).get('requestId'))
+            with retry_lock:
+                if key in retries:
+                    cancelled.add(key)  # czeka na ponowienie: nie wysyłaj go już
         if method != 'notifications/initialized':
             work.put(msg)
         return

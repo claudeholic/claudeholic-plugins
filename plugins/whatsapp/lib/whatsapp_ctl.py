@@ -7,7 +7,14 @@
   whatsapp-ctl pair [--phone NUMBER] [--png] [--no-wait] [--timeout S]
                                            start the plugin-managed bridge unpaired and show the QR code
   whatsapp-ctl start                       start the plugin-managed bridge (if paired and not running)
-  whatsapp-ctl stop                        stop the plugin-managed bridge (only on the user's request)
+  whatsapp-ctl stop                        stop the plugin-managed bridge and wait for its exit (only on the
+                                           user's request)
+  whatsapp-ctl upgrade-bridge [--plugin-data DIR]
+                                           build the bridge of this plugin version (if needed) and switch the
+                                           running bridge to it: a few seconds without sending, no re-pairing,
+                                           back to the old binary if the new one does not start. Done
+                                           automatically when the bridge is idle (BRIDGE_AUTO_UPGRADE=no in
+                                           config.env turns that off)
   whatsapp-ctl reload [--force]            restart the shared mux daemon after setup changes (waits until no
                                            call is in progress; --force: at once)
   whatsapp-ctl migrate-store STORE [--plugin-data DIR] [--dry-run | --yes]
@@ -234,10 +241,11 @@ def restart_bridge(cfg, pids, wait_exit=20):
     return c.start_bridge(cfg, wait=30)
 
 
-def run(cmd, cwd=None, env=None, quiet=False):
+def run(cmd, cwd=None, env=None, quiet=False, nice=0):
     if not quiet:
         out('  $', ' '.join(cmd))
-    p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    pre = (lambda: os.nice(nice)) if nice else None  # only the child: the caller may start the bridge later
+    p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=pre)
     text = p.stdout.decode(errors='replace')
     if p.returncode != 0:
         out(text[-4000:])
@@ -401,13 +409,21 @@ def find_go():
     return None
 
 
-def setup_bridge(pdata):
+def bridge_sources_hash():
+    """Checksum of the bridge sources in this plugin version (the directory name under bridge-bin/)."""
     srcs = sorted(os.path.join(c.BRIDGE_SRC, n) for n in os.listdir(c.BRIDGE_SRC)
                   if n.endswith('.go') or n in ('go.mod', 'go.sum'))
-    h = sha_of(srcs)
-    exe = 'whatsapp-bridge'
-    target_dir = os.path.join(pdata, 'bridge-bin', h)
-    target = os.path.join(target_dir, exe)
+    return sha_of(srcs)
+
+
+def bridge_target(pdata):
+    """Path of the bridge binary built from this plugin version's sources (may not exist yet)."""
+    return os.path.join(pdata, 'bridge-bin', bridge_sources_hash(), 'whatsapp-bridge')
+
+
+def setup_bridge(pdata, nice=0):
+    target = bridge_target(pdata)
+    target_dir = os.path.dirname(target)
     if os.path.isfile(target):
         out('bridge binary: up to date (%s)' % target)
         return target
@@ -417,25 +433,41 @@ def setup_bridge(pdata):
             out('ERROR: ' + p)
         out('Then run setup again.')
         return None
-    go = find_go()
-    env = dict(os.environ)
-    env['CGO_ENABLED'] = '1'
-    env.setdefault('CC', find_c_compiler())  # the compiler checked above (go would default to gcc)
-    env.setdefault('GOTOOLCHAIN', 'auto')  # go.mod needs Go 1.26; auto downloads it into the module cache
-    os.makedirs(target_dir, exist_ok=True)
-    tmp = target + '.tmp'
-    out('building the bridge (first time: downloads Go modules, may take a few minutes)...')
-    code, _ = run([go, 'build', '-trimpath', '-o', tmp, '.'], cwd=c.BRIDGE_SRC, env=env)
-    if code != 0 or not os.path.isfile(tmp):
-        out('ERROR: bridge build failed (output above).')
-        return None
-    code, text = run([tmp, '-h'], quiet=True)
-    if 'full-history-pair' not in text:
-        out('ERROR: built bridge does not start (%s)' % text[-500:])
-        return None
-    os.replace(tmp, target)
-    out('bridge binary: built (%s)' % target)
-    return target
+    # One build at a time (setup, upgrade-bridge and the automatic upgrade can overlap): they would write the
+    # same .tmp file. The lock is released by the kernel when this process ends.
+    import fcntl
+    os.makedirs(c.state_dir(), exist_ok=True)
+    lockf = open(os.path.join(c.state_dir(), 'bridge-build.lock'), 'a+')
+    try:
+        try:
+            fcntl.flock(lockf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            out('another bridge build is running; waiting for it ...')
+            fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+        if os.path.isfile(target):
+            out('bridge binary: up to date (%s)' % target)
+            return target
+        go = find_go()
+        env = dict(os.environ)
+        env['CGO_ENABLED'] = '1'
+        env.setdefault('CC', find_c_compiler())  # the compiler checked above (go would default to gcc)
+        env.setdefault('GOTOOLCHAIN', 'auto')  # go.mod needs Go 1.26; auto downloads it into the module cache
+        os.makedirs(target_dir, exist_ok=True)
+        tmp = target + '.tmp'
+        out('building the bridge (first time: downloads Go modules, may take a few minutes)...')
+        code, _ = run([go, 'build', '-trimpath', '-o', tmp, '.'], cwd=c.BRIDGE_SRC, env=env, nice=nice)
+        if code != 0 or not os.path.isfile(tmp):
+            out('ERROR: bridge build failed (output above).')
+            return None
+        code, text = run([tmp, '-h'], quiet=True)
+        if 'full-history-pair' not in text:
+            out('ERROR: built bridge does not start (%s)' % text[-500:])
+            return None
+        os.replace(tmp, target)
+        out('bridge binary: built (%s)' % target)
+        return target
+    finally:
+        lockf.close()
 
 
 def cmd_setup(a):
@@ -508,6 +540,10 @@ def cmd_setup(a):
     if cfg['MODE'] == 'managed':
         if c.store_paired(cfg['STORE_DIR']):
             out('bridge already paired; starting it:', c.start_bridge(cfg))
+            if cfg.get('BRIDGE_BIN') and bridge_state(cfg, pdata)['outdated']:
+                out('NOTE: the running bridge still uses the binary of an older plugin version. To switch now '
+                    '(with the user\'s consent; sending pauses for a few seconds, no re-pairing): '
+                    'whatsapp-ctl upgrade-bridge')
         else:
             out('NEXT STEP: pair WhatsApp with this computer: whatsapp-ctl pair')
     else:
@@ -668,12 +704,42 @@ def cmd_ensure(a):
     cfg = c.load_config()
     if cfg.get('MODE') == 'managed':
         c.rotate_bridge_log(c.bridge_log_path())  # the bridge lives for weeks; rotate at every session start
+        cfg = prefer_current_binary(cfg, a)
     st = c.start_bridge(cfg)
     if not a.quiet or st.startswith(('started', 'exited', 'no-binary')):
         c.log('ctl', 'ensure-bridge:', st)
     if not a.quiet:
         out(st)
+    if cfg.get('MODE') == 'managed' and not getattr(a, 'no_upgrade', False):
+        auto_upgrade(cfg)
     return 0
+
+
+def prefer_current_binary(cfg, a):
+    """Bridge not running, and the binary of this (current) plugin version is already built: start that one
+    rather than the older binary in config.env (e.g. the first start after a reboot following an update)."""
+    if getattr(a, 'no_upgrade', False) or not auto_upgrade_enabled(cfg) or not current_version_ok():
+        return cfg
+    if c.port_open(cfg.get('BRIDGE_PORT', '8080')) or plugin_bridge_pids(cfg):
+        return cfg
+    pdata = resolve_plugin_data(None)
+    if not pdata:
+        return cfg
+    target = bridge_target(pdata)
+    if switch_failed_before(target):
+        return cfg
+    if os.path.isfile(target) and os.path.realpath(cfg.get('BRIDGE_BIN') or '/nonexistent') != os.path.realpath(target):
+        c.log('ctl', 'bridge not running: switching config.env to the current binary', target)
+        return _set_bridge_bin(target)
+    return cfg
+
+
+def wait_exit(pids, timeout):
+    """Wait until the processes have exited; returns the ones still alive after `timeout` seconds."""
+    deadline = time.time() + timeout
+    while time.time() < deadline and any(os.path.exists('/proc/%d' % p) and not _zombie(p) for p in pids):
+        time.sleep(0.2)
+    return [p for p in pids if os.path.exists('/proc/%d' % p) and not _zombie(p)]
 
 
 def cmd_start(a):
@@ -685,6 +751,13 @@ def cmd_start(a):
             out('the bridge (pid %s) runs for over %d s without its REST API (hung after pairing, plugin <= 0.2.1 '
                 'bridge build); restarting it - no re-pairing needed' % (' '.join(map(str, stuck)), STUCK_AFTER))
             st = restart_bridge(cfg, stuck)
+        else:
+            # Another process holds bridge.lock: a bridge that is still exiting (e.g. stopped a moment ago) or
+            # one that is connecting. Wait for either its exit (then start) or its port.
+            deadline = time.time() + 30
+            while st == 'already-starting-or-running' and time.time() < deadline:
+                time.sleep(0.5)
+                st = c.start_bridge(cfg, wait=30)
     out('bridge:', st)
     return 0 if st in ('running', 'not-managed') or st.startswith('started') else 1
 
@@ -699,9 +772,354 @@ def cmd_stop(a):
         out('plugin bridge is not running')
         return 0
     for pid in pids:
-        os.kill(pid, signal.SIGTERM)
-    out('sent SIGTERM to', pids)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    out('sent SIGTERM to', pids, '- waiting for the bridge to exit ...')
+    # Wait for the exit: the bridge keeps its port open while it disconnects from WhatsApp, and a `start`
+    # right after an unfinished stop saw the open port, said "running" and left no bridge once it exited.
+    left = wait_exit(pids, 30)
+    if left:
+        out('the bridge %s is still running 30 s after SIGTERM; check `whatsapp-ctl status` again in a moment'
+            % left)
+        return 1
+    out('plugin bridge stopped')
     return 0
+
+
+# ---- bridge upgrade: switch a running bridge to the binary built from this plugin version (0.3.1) ---------
+# A plugin update brings new bridge sources (e.g. the group endpoints of 0.3.0), but the running bridge keeps
+# running the binary built by the old version. Detection: the bridge process runs a binary other than
+# <plugin data>/bridge-bin/<checksum of this version's bridge sources>/whatsapp-bridge.
+#
+# Automatic (ensure-bridge at every session/engine start, only the current plugin version, only a paired bridge
+# connected to WhatsApp, BRIDGE_AUTO_UPGRADE=no in config.env turns it off): build in the background (low
+# priority), wait until the bridge has had no REST request for a few seconds, then switch. Manual: `whatsapp-ctl
+# upgrade-bridge` does the same at once. The switch never leaves the user without a bridge: old process exits
+# BEFORE the new one starts (never two bridges on one store), the new one must open its REST port, otherwise it
+# is stopped and the old binary is started again (rollback). The store is the same, so no re-pairing.
+
+def running_binary(pid):
+    """Path of the bridge executable a process runs: argv[0]/argv[1] when under bridge-bin/ (argv[1]: a script
+    started through its shebang, as in tests), else /proc/<pid>/exe."""
+    try:
+        with open('/proc/%d/cmdline' % pid, 'rb') as f:
+            argv = [x.decode(errors='replace') for x in f.read().split(b'\0') if x]
+    except OSError:
+        argv = []
+    for arg in argv[:2]:
+        if os.sep + 'bridge-bin' + os.sep in arg:
+            return os.path.realpath(arg)
+    try:
+        return os.readlink('/proc/%d/exe' % pid)
+    except OSError:
+        return ''
+
+
+def bridge_state(cfg, pdata):
+    target = bridge_target(pdata)
+    rt = os.path.realpath(target)
+    running = [(p, running_binary(p)) for p in plugin_bridge_pids(cfg)]
+    return {'target': target, 'built': os.path.isfile(target),
+            'config_current': os.path.realpath(cfg.get('BRIDGE_BIN') or '/nonexistent') == rt,
+            'running': running, 'outdated': [(p, b) for p, b in running if b != rt]}
+
+
+def bridge_connections(port):
+    """Established TCP connections accepted on the bridge's REST port (Linux /proc/net/tcp*). The engine opens
+    one connection per request and closes it after the answer, so 0 means no request in progress."""
+    try:
+        hexport = ':%04X' % int(port)
+    except ValueError:
+        return 0
+    n = 0
+    for fn in ('/proc/net/tcp', '/proc/net/tcp6'):
+        try:
+            with open(fn) as f:
+                lines = f.read().splitlines()[1:]
+        except OSError:
+            continue
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) > 3 and parts[1].endswith(hexport) and parts[3] == '01':  # local port, ESTABLISHED
+                n += 1
+    return n
+
+
+def wait_bridge_idle(port, quiet, timeout):
+    """True once the bridge has had no connection for `quiet` seconds in a row (within `timeout`)."""
+    deadline = time.time() + timeout
+    calm_since = None
+    while time.time() < deadline:
+        if bridge_connections(port) == 0:
+            calm_since = calm_since or time.time()
+            if time.time() - calm_since >= quiet:
+                return True
+        else:
+            calm_since = None
+        time.sleep(0.2)
+    return False
+
+
+def _set_bridge_bin(path):
+    cfg = c.load_config()  # fresh: keep whatever else changed meanwhile
+    if cfg.get('BRIDGE_BIN') != path:
+        cfg['BRIDGE_BIN'] = path
+        c.save_config(cfg)
+    return cfg
+
+
+def _wait_new_bridge(cfg, binary, start_status, timeout):
+    """Wait until a bridge process running `binary` listens on the port. Returns (ok, detail).
+
+    A paired bridge connects to WhatsApp first and opens its REST port after that (bridge/main.go); when it
+    cannot connect it exits."""
+    if start_status.startswith(('exited', 'no-binary', 'not-paired')):
+        return False, start_status
+    port = cfg.get('BRIDGE_PORT', '8080')
+    rb = os.path.realpath(binary)
+    t0 = time.time()
+    while time.time() < t0 + timeout:
+        mine = [p for p, b in ((p, running_binary(p)) for p in plugin_bridge_pids(cfg)) if b == rb]
+        if mine and c.port_open(port):
+            return True, 'pid %s' % ' '.join(map(str, mine))
+        if not mine and time.time() - t0 > 3:
+            return False, 'it exited (see %s)' % c.bridge_log_path()
+        time.sleep(0.5)
+    return False, 'its REST port did not open within %d s' % timeout
+
+
+def _failed_switch_path():
+    return os.path.join(c.state_dir(), 'bridge-switch-failed')
+
+
+def switch_failed_before(target):
+    """The automatic upgrade switched to this binary once and had to roll back: it does not try again by itself
+    (every attempt interrupts WhatsApp for all sessions); `whatsapp-ctl upgrade-bridge` still does."""
+    return (read(_failed_switch_path()) or '').strip() == target
+
+
+def switch_bridge(cfg, old_pids, old_bin, new_bin, say):
+    """Stop the running bridge, start `new_bin` on the same store; roll back to `old_bin` when the new one does
+    not come up. Returns 0 (switched), 1 (rolled back or failed)."""
+    port = cfg.get('BRIDGE_PORT', '8080')
+    c.mark_bridge_restart(240)  # engines >= 0.3.1 hold new bridge calls until the switch is over
+    try:
+        if not wait_bridge_idle(port, 1.0, 30):  # let requests already sent finish
+            say('a request to the bridge is still running after 30 s; switching anyway')
+        _set_bridge_bin(new_bin)  # anything that starts the bridge from now on starts the new binary
+        c.log('ctl', 'bridge switch: SIGTERM', old_pids, old_bin, '->', new_bin)
+        for pid in old_pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        left = wait_exit(old_pids, 30)
+        if left:
+            say('the old bridge %s did not exit within 30 s after SIGTERM; it keeps running (nothing switched). '
+                'The new binary is set in config.env and is used at the next bridge start.' % left)
+            return 1
+        new_cfg = c.load_config()
+        st = c.start_bridge(new_cfg, wait=1)
+        ok, detail = _wait_new_bridge(new_cfg, new_bin, st, 120)
+        if ok:
+            c.log('ctl', 'bridge switched to', new_bin, detail)
+            say('bridge: switched to the new binary (%s), REST API listening' % detail)
+            try:
+                os.remove(_failed_switch_path())
+            except OSError:
+                pass
+            return 0
+        say('the new bridge did not come up (%s) - going back to the previous binary' % detail)
+        c.log('ctl', 'bridge switch failed:', detail, '- rollback to', old_bin)
+        try:
+            with open(_failed_switch_path(), 'w') as f:
+                f.write(new_bin + '\n')
+        except OSError:
+            pass
+        new_pids = plugin_bridge_pids(c.load_config())  # still configured with the new binary: finds it
+        back_cfg = _set_bridge_bin(old_bin)
+        for pid in new_pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        if wait_exit(new_pids, 30):
+            say('ERROR: the new bridge does not exit; run `whatsapp-ctl status` and show it to the user')
+            return 1
+        st = c.start_bridge(back_cfg, wait=1)
+        ok, detail = _wait_new_bridge(back_cfg, old_bin, st, 120)
+        say('previous bridge started again: %s' % (detail if ok else 'FAILED (%s)' % detail))
+        return 1
+    finally:
+        c.clear_bridge_restart()
+
+
+def upgrade_bridge(pdata, auto, say):
+    """Build (if needed) the bridge of this plugin version and switch the running bridge to it.
+    Returns 0 when the bridge runs (or will run at its next start) the current binary, 1 otherwise."""
+    cfg = c.load_config()
+    if cfg.get('MODE') != 'managed':
+        say('External bridge (MODE external): the plugin never rebuilds or restarts it - its owner has to.')
+        return 2
+    lock = c.Lock(c.upgrade_lock_path())
+    if not lock.acquire():
+        if auto:
+            return 0  # another upgrade runs
+        say('a bridge upgrade is already running (started automatically by a session); waiting for it ...')
+        deadline = time.time() + 1800
+        while not lock.acquire():
+            if time.time() > deadline:
+                say('ERROR: still running after 30 min; check `whatsapp-ctl logs`')
+                return 1
+            time.sleep(1)
+
+    def status(state, detail='', **extra):
+        c.write_upgrade_status(state, detail, how='automatic' if auto else 'upgrade-bridge', **extra)
+
+    try:
+        target = bridge_target(pdata)
+        if not os.path.isfile(target):
+            probs = bridge_build_problems()
+            if probs:
+                status('failed', 'build tools missing: ' + ' | '.join(probs), no_auto=True)
+                if auto:
+                    c.log('ctl', 'bridge upgrade: cannot build -', ' | '.join(probs))
+                else:
+                    for p in probs:
+                        say('ERROR: ' + p)
+                    say('Then run `whatsapp-ctl upgrade-bridge` again. The current bridge keeps working.')
+                return 1
+            status('building', target)
+            if auto:
+                c.log('ctl', 'bridge upgrade: building', target)
+            if not setup_bridge(pdata, nice=10 if auto else 0):
+                status('failed', 'build failed (see ctl.log)', no_auto=True)
+                return 1
+        cfg = c.load_config()
+        st = bridge_state(cfg, pdata)
+        if not st['running']:
+            cfg = _set_bridge_bin(target)
+            if c.port_open(cfg.get('BRIDGE_PORT', '8080')):
+                # Port in use, but no bridge process found (no /proc, e.g. macOS): never restart blindly.
+                say('new bridge binary set in config.env (%s); the bridge process cannot be identified on this '
+                    'system, so it is used from the next bridge start' % target)
+                status('done', 'pending next start')
+                return 0
+            if c.store_paired(cfg.get('STORE_DIR', '')):
+                r = c.start_bridge(cfg, wait=30)
+                say('bridge was not running; started with the new binary: %s' % r)
+            else:
+                say('new bridge binary ready (%s); it is used when WhatsApp is paired' % target)
+            status('done', target)
+            return 0
+        if not st['outdated']:
+            _set_bridge_bin(target)
+            status('done', target)
+            say('bridge: up to date (running %s)' % target)
+            return 0
+        if not c.store_paired(cfg.get('STORE_DIR', '')):
+            _set_bridge_bin(target)  # pairing in progress: never interrupt it; the next start uses the new binary
+            say('the bridge is waiting for the pairing scan; the new binary is used from its next start')
+            status('done', 'pending next start')
+            return 0
+        port = cfg.get('BRIDGE_PORT', '8080')
+        if not c.port_open(port) and not stuck_bridge_pids(cfg):
+            c.wait_port(port, 90)  # a bridge started a moment ago connects to WhatsApp before opening its port
+        if not c.port_open(port):
+            stuck = stuck_bridge_pids(cfg)
+            if stuck and not auto:
+                _set_bridge_bin(target)
+                say('the old bridge hangs without its REST API; restarting it with the new binary')
+                r = restart_bridge(c.load_config(), stuck)
+                say('bridge: %s' % r)
+                return 0 if r.startswith(('started', 'running')) else 1
+            say('the bridge is starting (REST port not open yet); run `whatsapp-ctl upgrade-bridge` again in a '
+                'minute')
+            status('failed', 'bridge not listening yet; retried at the next session start')
+            return 1
+        if auto:
+            if switch_failed_before(target):
+                status('failed', 'the switch to this binary failed before (rolled back); not retried automatically',
+                       no_auto=True)
+                return 1
+            if not c.bridge_health(cfg)['ok']:
+                status('failed', 'WhatsApp not connected; retried at the next session start')
+                c.log('ctl', 'bridge upgrade: WhatsApp not connected, not switching now')
+                return 1
+            status('waiting-idle', target)
+            if not wait_bridge_idle(port, 5.0, 300):
+                status('failed', 'the bridge was busy for 5 min; retried at the next session start')
+                c.log('ctl', 'bridge upgrade: bridge busy for 5 min, not switching now')
+                return 1
+            if not current_version_ok():
+                c.log('ctl', 'bridge upgrade: another plugin version became current; not switching')
+                status('failed', 'another plugin version became current')
+                return 1
+        elif not wait_bridge_idle(port, 2.0, 60):
+            say('the bridge has had open connections for 60 s (another client keeping a connection?); switching '
+                'anyway')
+        old_pids = [p for p, _b in st['outdated']]
+        old_bin = next((b for _p, b in st['outdated'] if os.path.isfile(b)), cfg.get('BRIDGE_BIN', ''))
+        status('switching', target)
+        say('switching the bridge to the new binary (sending pauses for a few seconds, no re-pairing) ...')
+        code = switch_bridge(cfg, old_pids, old_bin, target, say)
+        if code == 0:
+            status('done', target)
+        else:
+            status('failed', 'switch failed, previous bridge kept (see ctl.log)', no_auto=True)
+        return code
+    finally:
+        lock.release()
+
+
+def current_version_ok():
+    """True when this plugin version is the current one (the most recently started session, current.json)."""
+    try:
+        with open(os.path.join(c.state_dir(), 'current.json')) as f:
+            v = json.load(f).get('version')
+    except (OSError, ValueError, AttributeError):
+        return True
+    return not v or v == c.plugin_version()
+
+
+def auto_upgrade_enabled(cfg):
+    return (cfg.get('BRIDGE_AUTO_UPGRADE') or 'yes').strip().lower() not in ('no', '0', 'false', 'off')
+
+
+def auto_upgrade(cfg):
+    """Called by ensure-bridge (detached, at session and engine start). Cheap when nothing is to do."""
+    if not auto_upgrade_enabled(cfg):
+        return
+    pdata = resolve_plugin_data(None)
+    if not pdata:
+        return
+    st = bridge_state(cfg, pdata)
+    if st['built'] and st['config_current'] and not st['outdated']:
+        return
+    if not c.store_paired(cfg.get('STORE_DIR', '')):
+        return  # first setup / pairing: `whatsapp-ctl setup` and `pair` take care of the binary
+    # A session wrapper runs this before its stub records the session's version in current.json; give the stub
+    # a moment, then act only as the current version (a still open session of an older version never
+    # downgrades the bridge).
+    time.sleep(3)
+    if not current_version_ok():
+        return
+    upgrade_bridge(pdata, True, lambda *parts: c.log('ctl', 'bridge upgrade:', *parts))
+
+
+def cmd_upgrade_bridge(a):
+    pdata = resolve_plugin_data(a.plugin_data)
+    if not pdata:
+        out('ERROR: unknown plugin data directory. Pass --plugin-data "<${CLAUDE_PLUGIN_DATA} of the plugin>".')
+        return 2
+    code = upgrade_bridge(pdata, False, out)
+    if code == 0:
+        cfg = c.load_config()
+        h = c.bridge_health(cfg) if c.port_open(cfg.get('BRIDGE_PORT', '8080')) else {'ok': False}
+        out('WhatsApp:', 'connected' if h['ok'] else 'not connected yet (check `whatsapp-ctl status` in a moment)')
+    return code
 
 
 def daemon_version(pid):
@@ -1197,6 +1615,27 @@ def cmd_status(a):
                 if stuck_bridge_pids(cfg):
                     out('  -> hung after pairing (bridge built by plugin <= 0.2.1): receiving works, sending does '
                         'not. Fix: whatsapp-ctl start (restarts it, no re-pairing; with the user\'s consent)')
+            pdata = resolve_plugin_data(None)
+            if pdata:
+                bs = bridge_state(cfg, pdata)
+                if bs['outdated']:
+                    out('bridge binary   OUTDATED: the running bridge (pid %s) uses %s, this plugin version needs %s'
+                        ' (%s)' % (' '.join(str(p) for p, _b in bs['outdated']), bs['outdated'][0][1], bs['target'],
+                                   'built' if bs['built'] else 'not built yet'))
+                    if c.upgrade_in_progress():
+                        out('  -> being upgraded right now (automatically; a few seconds without sending, no '
+                            're-pairing)')
+                    else:
+                        out('  -> new features (e.g. group tools) need it. Fix: whatsapp-ctl upgrade-bridge (with '
+                            'the user\'s consent; sending pauses for a few seconds, no re-pairing)')
+                elif bs['running']:
+                    out('bridge binary   up to date')
+                up = c.read_upgrade_status()
+                if up.get('state'):
+                    out('last upgrade    %s %s (%s, %s, plugin %s)' % (
+                        up['state'], (up.get('detail') or '').splitlines()[0][:160] if up.get('detail') else '',
+                        time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(up.get('at') or 0)), up.get('how', '?'),
+                        up.get('version')))
     if cfg.get('MODE', 'managed') == 'managed' and not os.path.isfile(cfg.get('BRIDGE_BIN') or ''):
         probs = bridge_build_problems()
         out('bridge build    %s' % ('tools present (Go, C compiler, C headers)' if not probs
@@ -1253,6 +1692,8 @@ def main():
     sub.add_parser('status')
     sub.add_parser('start')
     sub.add_parser('stop')
+    s = sub.add_parser('upgrade-bridge')
+    s.add_argument('--plugin-data')
     s = sub.add_parser('reload')
     s.add_argument('--force', action='store_true')
     s = sub.add_parser('migrate-store', formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1272,13 +1713,14 @@ def main():
     s.add_argument('lines', nargs='?', type=int, default=40)
     s = sub.add_parser('ensure-bridge')
     s.add_argument('--quiet', action='store_true')
+    s.add_argument('--no-upgrade', action='store_true')
     a = p.parse_args()
     if os.name == 'nt':
         sys.exit('Native Windows is not supported - run Claude Code and this plugin inside WSL 2 (Ubuntu/Debian).')
     c.ensure_dirs()
     fn = {'setup': cmd_setup, 'pair': cmd_pair, 'status': cmd_status, 'start': cmd_start, 'stop': cmd_stop,
           'reload': cmd_reload, 'logs': cmd_logs, 'ensure-bridge': cmd_ensure, 'migrate-store': cmd_migrate_store,
-          'find-contact': cmd_find_contact, 'signature': cmd_signature}[a.cmd]
+          'find-contact': cmd_find_contact, 'signature': cmd_signature, 'upgrade-bridge': cmd_upgrade_bridge}[a.cmd]
     sys.exit(fn(a) or 0)
 
 
