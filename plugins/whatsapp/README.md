@@ -66,13 +66,21 @@ process running any other binary is outdated (`whatsapp-ctl status`: `bridge bin
   REST connection for 5 s (up to 5 min, otherwise it tries again at the next session start), then
   switches. `BRIDGE_AUTO_UPGRADE=no` in `config.env` turns it off.
 - `whatsapp-ctl upgrade-bridge`: the same at once, for the user (one command; prints missing build tools).
-- The switch: marker `~/.cache/whatsapp-plugin/bridge-restart` (engines >= 0.3.1 hold bridge calls until
-  the switch is over and repeat a call refused at connect - nothing was sent), `BRIDGE_BIN` in
-  `config.env` set to the new binary, SIGTERM to the old bridge and wait for its exit (never two bridges
-  on one store), start of the new one, wait up to 120 s for its REST port. If it does not come up: it is
-  stopped, the old binary is started again and the automatic upgrade does not retry that binary
-  (`bridge-switch-failed`; every try interrupts WhatsApp for all sessions). Same store, no re-pairing.
-- A bridge that is not running is started with the current binary right away when it is already built.
+- `BRIDGE_BIN` in `config.env` always names a binary that has worked (0.3.2): every plain start (session
+  start, engine start, `whatsapp-ctl start`) uses it. A new binary is started only as a trial
+  (`try_binary`) and written to `config.env` after a process of it has opened the REST port; otherwise it
+  is stopped and the previous binary is started again. This holds for all paths that start a new binary:
+  the switch of a running bridge, a stopped bridge started with an already built new binary (session
+  start after a reboot), `upgrade-bridge` and `setup`.
+- The switch of a running bridge: marker `~/.cache/whatsapp-plugin/bridge-restart` (engines >= 0.3.1 hold
+  bridge calls until the switch is over and repeat a call refused at connect - nothing was sent), SIGTERM
+  to the old bridge and wait for its exit (never two bridges on one store), trial start of the new one,
+  wait up to 120 s for its REST port. Same store, no re-pairing.
+- After a failed trial, if the previous binary comes up, the automatic upgrade does not retry that new
+  binary (`bridge-switch-failed`; every try interrupts WhatsApp for all sessions). If the previous one
+  fails too (e.g. no network), nothing is marked and the next session start tries again.
+- `whatsapp-ctl upgrade-bridge` ends with 0 only when the bridge runs the new binary and answers
+  `/api/health` (HTTP 200).
 - State: `~/.cache/whatsapp-plugin/bridge-upgrade.json` (shown by `status`), lock `bridge-upgrade.lock`
   (held while an upgrade runs; the group tools use it to say "being updated, wait").
 - `whatsapp-ctl stop` waits for the bridge to exit (up to 30 s). Before 0.3.1 it returned at once, and a

@@ -145,6 +145,8 @@ phone numbers. Treat them like sending, only stricter:
   error.**
 - After a plugin update (or going back to an older version) the shared processes switch to the version
   of the most recently started session as soon as no call is in progress.
+- Reading tools work from the local database even when the phone is offline; sending needs the bridge
+  connected to WhatsApp.
 
 ## Plugin updates
 
@@ -155,11 +157,10 @@ missing), it says so and one command fixes it: `whatsapp-ctl upgrade-bridge`."
 
 - `whatsapp-ctl status` shows `bridge binary OUTDATED` and what is going on; run
   `whatsapp-ctl upgrade-bridge --plugin-data "${CLAUDE_PLUGIN_DATA}"` only with the user's consent.
-- A failed switch is rolled back at once and is not retried automatically (each try interrupts WhatsApp
-  for all sessions). `BRIDGE_AUTO_UPGRADE=no` in `~/.local/share/whatsapp-plugin/config.env` turns the
+- Whenever the new bridge does not come up - switching a running bridge or starting a stopped one - the
+  previous bridge is started again at once and that new build is not retried automatically (each try
+  interrupts WhatsApp for all sessions); `upgrade-bridge` then ends with an error, never with success. `BRIDGE_AUTO_UPGRADE=no` in `~/.local/share/whatsapp-plugin/config.env` turns the
   automatic switch off.
-- Reading tools work from the local database even when the phone is offline; sending needs the bridge
-  connected to WhatsApp.
 
 ## Rules
 

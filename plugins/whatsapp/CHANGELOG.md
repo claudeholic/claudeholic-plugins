@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.2 - 2026-12-19
+
+Fix from the 0.3.1 review: a new bridge binary is never started without a way back.
+
+- 0.3.1 started an already built new binary without a fallback when the bridge was not running (session
+  start after a reboot, `upgrade-bridge`, also `setup`) and wrote it to `config.env` first. If that binary
+  did not come up, no bridge was left, every following session started the broken binary again, and
+  `whatsapp-ctl upgrade-bridge` still ended with 0. Now `config.env` keeps naming a binary that has
+  worked; a new one is started as a trial and taken over only after it has opened its REST port, otherwise
+  it is stopped and the previous binary is started again (and not retried automatically). This applies to
+  every path that starts a new binary.
+- `whatsapp-ctl upgrade-bridge` reports success only when the bridge runs and answers `/api/health`.
+- Skill: the "Plugin updates" section no longer splits the "How it works" list.
+
 ## 0.3.1 - 2026-12-19
 
 Bridge updates without manual steps, fixes from the 0.3.0 review:

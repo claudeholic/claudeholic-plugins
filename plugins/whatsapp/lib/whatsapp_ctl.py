@@ -480,6 +480,7 @@ def cmd_setup(a):
     os.makedirs(pdata, exist_ok=True)
     remember_plugin_data(pdata)
     cfg = c.load_config()
+    prev_bin = cfg.get('BRIDGE_BIN') or ''  # the binary that has run so far (kept if the new one fails)
     port = str(a.port or cfg.get('BRIDGE_PORT') or 8080)
 
     # 1. Which bridge?
@@ -527,18 +528,28 @@ def cmd_setup(a):
     cfg['VENV_PYTHON'] = py
 
     # 3. Bridge binary (managed only)
+    new_bin = None
     if cfg['MODE'] == 'managed' and not a.no_build:
         b = setup_bridge(pdata)
         if not b:
             c.save_config(cfg)
             out('config saved without a bridge binary; fix the error above and run setup again.')
             return 1
-        cfg['BRIDGE_BIN'] = b
+        if (os.path.isfile(prev_bin) and os.path.realpath(prev_bin) != os.path.realpath(b)
+                and c.store_paired(cfg['STORE_DIR'])):
+            new_bin = b  # keep the binary that has worked in config.env until the new one has started
+            cfg['BRIDGE_BIN'] = prev_bin
+        else:
+            cfg['BRIDGE_BIN'] = b
     c.save_config(cfg)
     out('config: %s' % c.config_path())
     cmd_reload(None, quiet=True)
     if cfg['MODE'] == 'managed':
-        if c.store_paired(cfg['STORE_DIR']):
+        if new_bin and not c.port_open(cfg['BRIDGE_PORT']) and not plugin_bridge_pids(cfg):
+            out('bridge already paired and not running; starting the new binary (back to the previous one if it '
+                'fails) ...')
+            start_new_or_fallback(cfg, new_bin, out)
+        elif c.store_paired(cfg['STORE_DIR']):
             out('bridge already paired; starting it:', c.start_bridge(cfg))
             if cfg.get('BRIDGE_BIN') and bridge_state(cfg, pdata)['outdated']:
                 out('NOTE: the running bridge still uses the binary of an older plugin version. To switch now '
@@ -704,7 +715,11 @@ def cmd_ensure(a):
     cfg = c.load_config()
     if cfg.get('MODE') == 'managed':
         c.rotate_bridge_log(c.bridge_log_path())  # the bridge lives for weeks; rotate at every session start
-        cfg = prefer_current_binary(cfg, a)
+        if start_current_binary(cfg, a):
+            cfg = c.load_config()
+            if cfg.get('MODE') == 'managed' and not getattr(a, 'no_upgrade', False):
+                auto_upgrade(cfg)
+            return 0
     st = c.start_bridge(cfg)
     if not a.quiet or st.startswith(('started', 'exited', 'no-binary')):
         c.log('ctl', 'ensure-bridge:', st)
@@ -715,23 +730,35 @@ def cmd_ensure(a):
     return 0
 
 
-def prefer_current_binary(cfg, a):
-    """Bridge not running, and the binary of this (current) plugin version is already built: start that one
-    rather than the older binary in config.env (e.g. the first start after a reboot following an update)."""
+def start_current_binary(cfg, a):
+    """Bridge not running, and the binary of this (current) plugin version is already built (e.g. the first start
+    after a reboot following an update): start that one - with the same check and fallback as a switch of a
+    running bridge (start_new_or_fallback). Returns True when it handled the start (whatever the outcome)."""
     if getattr(a, 'no_upgrade', False) or not auto_upgrade_enabled(cfg) or not current_version_ok():
-        return cfg
+        return False
     if c.port_open(cfg.get('BRIDGE_PORT', '8080')) or plugin_bridge_pids(cfg):
-        return cfg
+        return False
+    if not c.store_paired(cfg.get('STORE_DIR', '')):
+        return False
     pdata = resolve_plugin_data(None)
     if not pdata:
-        return cfg
+        return False
     target = bridge_target(pdata)
-    if switch_failed_before(target):
-        return cfg
-    if os.path.isfile(target) and os.path.realpath(cfg.get('BRIDGE_BIN') or '/nonexistent') != os.path.realpath(target):
-        c.log('ctl', 'bridge not running: switching config.env to the current binary', target)
-        return _set_bridge_bin(target)
-    return cfg
+    if (switch_failed_before(target) or not os.path.isfile(target)
+            or os.path.realpath(cfg.get('BRIDGE_BIN') or '/nonexistent') == os.path.realpath(target)):
+        return False
+    lock = c.Lock(c.upgrade_lock_path())
+    if not lock.acquire():
+        return False  # an upgrade runs; it starts the bridge itself
+    try:
+        cfg = c.load_config()
+        if c.port_open(cfg.get('BRIDGE_PORT', '8080')) or plugin_bridge_pids(cfg):
+            return False
+        c.log('ctl', 'bridge not running: trying the current binary', target)
+        start_new_or_fallback(cfg, target, lambda *parts: c.log('ctl', 'bridge start:', *parts))
+        return True
+    finally:
+        lock.release()
 
 
 def wait_exit(pids, timeout):
@@ -799,6 +826,8 @@ def cmd_stop(a):
 # upgrade-bridge` does the same at once. The switch never leaves the user without a bridge: old process exits
 # BEFORE the new one starts (never two bridges on one store), the new one must open its REST port, otherwise it
 # is stopped and the old binary is started again (rollback). The store is the same, so no re-pairing.
+# 0.3.2: config.env BRIDGE_BIN always names a binary that has worked; every start of a new binary - also of a
+# stopped bridge (ensure-bridge, upgrade-bridge, setup) - is a trial with this fallback (try_binary).
 
 def running_binary(pid):
     """Path of the bridge executable a process runs: argv[0]/argv[1] when under bridge-bin/ (argv[1]: a script
@@ -878,6 +907,8 @@ def _wait_new_bridge(cfg, binary, start_status, timeout):
     if start_status.startswith(('exited', 'no-binary', 'not-paired')):
         return False, start_status
     port = cfg.get('BRIDGE_PORT', '8080')
+    if not os.path.isdir('/proc'):  # processes cannot be identified (e.g. macOS): the port must open
+        return (True, 'port open') if c.wait_port(port, timeout) else (False, 'its REST port did not open')
     rb = os.path.realpath(binary)
     t0 = time.time()
     while time.time() < t0 + timeout:
@@ -900,16 +931,93 @@ def switch_failed_before(target):
     return (read(_failed_switch_path()) or '').strip() == target
 
 
-def switch_bridge(cfg, old_pids, old_bin, new_bin, say):
-    """Stop the running bridge, start `new_bin` on the same store; roll back to `old_bin` when the new one does
-    not come up. Returns 0 (switched), 1 (rolled back or failed)."""
+def _mark_switch_failed(new_bin):
+    try:
+        with open(_failed_switch_path(), 'w') as f:
+            f.write(new_bin + '\n')
+    except OSError:
+        pass
+
+
+def try_binary(cfg, new_bin):
+    """Start `new_bin` on the store (no bridge may run) WITHOUT changing config.env, and check it: a process
+    of that binary must open the REST port within 120 s. Only then BRIDGE_BIN in config.env becomes `new_bin`,
+    so config.env always names a binary that has worked (every plain start - session start, engine start,
+    `whatsapp-ctl start` - uses it). A bridge started from config.env meanwhile by another process keeps
+    running the previous binary. Returns (result, detail): 'ok'; 'failed' = the new binary ran and did not
+    come up (stopped again); 'busy' = another process started the bridge first (nothing was tried)."""
+    trial = dict(cfg, BRIDGE_BIN=new_bin)
+    st = c.start_bridge(trial, wait=1)
+    if st in ('running', 'already-starting-or-running'):
+        return 'busy', st
+    ok, detail = _wait_new_bridge(trial, new_bin, st, 120)
+    if ok:
+        _set_bridge_bin(new_bin)
+        try:
+            os.remove(_failed_switch_path())
+        except OSError:
+            pass
+        c.log('ctl', 'bridge runs the new binary', new_bin, detail)
+        return 'ok', detail
+    rb = os.path.realpath(new_bin)
+    pids = [p for p in plugin_bridge_pids(trial) if running_binary(p) == rb]
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    left = wait_exit(pids, 30)
+    if left:
+        return 'failed', '%s; it does not exit (pid %s)' % (detail, ' '.join(map(str, left)))
+    return 'failed', detail
+
+
+def start_previous(say):
+    """Start the binary named in config.env (the last one that worked) and check that it comes up."""
+    back = c.load_config()
+    st = c.start_bridge(back, wait=1)
+    ok, detail = _wait_new_bridge(back, back.get('BRIDGE_BIN', ''), st, 120)
+    say('previous bridge started again: %s' % (detail if ok else 'FAILED (%s)' % detail))
+    return ok
+
+
+def _fallback(new_bin, detail, say):
+    say('the new bridge did not come up (%s) - starting the previous binary again' % detail)
+    c.log('ctl', 'new bridge binary failed:', new_bin, detail)
+    if start_previous(say):
+        # The old binary works here, so the new one is at fault: do not try it again automatically (every try
+        # interrupts WhatsApp for all sessions). If the old one fails too (e.g. no network), it may be the
+        # environment - the next session start tries again.
+        _mark_switch_failed(new_bin)
+    else:
+        say('ERROR: no bridge is running now. Run `whatsapp-ctl status` and `whatsapp-ctl logs` and show them '
+            'to the user')
+
+
+def start_new_or_fallback(cfg, new_bin, say):
+    """No bridge runs: start `new_bin`; if it does not come up, start the previous binary again.
+    Returns 0 only when the new binary runs and its REST API listens."""
+    res, detail = try_binary(cfg, new_bin)
+    if res == 'ok':
+        say('bridge: started with the new binary (%s), REST API listening' % detail)
+        return 0
+    if res == 'busy':
+        say('another process started the bridge (previous binary) at the same moment; the new binary was not '
+            'tried - run `whatsapp-ctl upgrade-bridge` again')
+        return 1
+    _fallback(new_bin, detail, say)
+    return 1
+
+
+def switch_bridge(cfg, old_pids, new_bin, say):
+    """Stop the running bridge and start `new_bin` on the same store; back to the previous binary when the new
+    one does not come up. Returns 0 (switched), 1 (rolled back or failed)."""
     port = cfg.get('BRIDGE_PORT', '8080')
     c.mark_bridge_restart(240)  # engines >= 0.3.1 hold new bridge calls until the switch is over
     try:
         if not wait_bridge_idle(port, 1.0, 30):  # let requests already sent finish
             say('a request to the bridge is still running after 30 s; switching anyway')
-        _set_bridge_bin(new_bin)  # anything that starts the bridge from now on starts the new binary
-        c.log('ctl', 'bridge switch: SIGTERM', old_pids, old_bin, '->', new_bin)
+        c.log('ctl', 'bridge switch: SIGTERM', old_pids, cfg.get('BRIDGE_BIN'), '->', new_bin)
         for pid in old_pids:
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -917,40 +1025,17 @@ def switch_bridge(cfg, old_pids, old_bin, new_bin, say):
                 pass
         left = wait_exit(old_pids, 30)
         if left:
-            say('the old bridge %s did not exit within 30 s after SIGTERM; it keeps running (nothing switched). '
-                'The new binary is set in config.env and is used at the next bridge start.' % left)
+            say('the old bridge %s did not exit within 30 s after SIGTERM; it keeps running (nothing switched)'
+                % left)
             return 1
-        new_cfg = c.load_config()
-        st = c.start_bridge(new_cfg, wait=1)
-        ok, detail = _wait_new_bridge(new_cfg, new_bin, st, 120)
-        if ok:
-            c.log('ctl', 'bridge switched to', new_bin, detail)
+        res, detail = try_binary(cfg, new_bin)
+        if res == 'ok':
             say('bridge: switched to the new binary (%s), REST API listening' % detail)
-            try:
-                os.remove(_failed_switch_path())
-            except OSError:
-                pass
             return 0
-        say('the new bridge did not come up (%s) - going back to the previous binary' % detail)
-        c.log('ctl', 'bridge switch failed:', detail, '- rollback to', old_bin)
-        try:
-            with open(_failed_switch_path(), 'w') as f:
-                f.write(new_bin + '\n')
-        except OSError:
-            pass
-        new_pids = plugin_bridge_pids(c.load_config())  # still configured with the new binary: finds it
-        back_cfg = _set_bridge_bin(old_bin)
-        for pid in new_pids:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        if wait_exit(new_pids, 30):
-            say('ERROR: the new bridge does not exit; run `whatsapp-ctl status` and show it to the user')
+        if res == 'busy':
+            say('another process started the bridge again (previous binary) during the switch; not switched')
             return 1
-        st = c.start_bridge(back_cfg, wait=1)
-        ok, detail = _wait_new_bridge(back_cfg, old_bin, st, 120)
-        say('previous bridge started again: %s' % (detail if ok else 'FAILED (%s)' % detail))
+        _fallback(new_bin, detail, say)
         return 1
     finally:
         c.clear_bridge_restart()
@@ -958,7 +1043,8 @@ def switch_bridge(cfg, old_pids, old_bin, new_bin, say):
 
 def upgrade_bridge(pdata, auto, say):
     """Build (if needed) the bridge of this plugin version and switch the running bridge to it.
-    Returns 0 when the bridge runs (or will run at its next start) the current binary, 1 otherwise."""
+    Returns 0 when the bridge runs the current binary and listens (or, unpaired / pairing in progress, when
+    there is nothing to switch yet), 1 otherwise."""
     cfg = c.load_config()
     if cfg.get('MODE') != 'managed':
         say('External bridge (MODE external): the plugin never rebuilds or restarts it - its owner has to.')
@@ -1000,29 +1086,34 @@ def upgrade_bridge(pdata, auto, say):
         cfg = c.load_config()
         st = bridge_state(cfg, pdata)
         if not st['running']:
-            cfg = _set_bridge_bin(target)
             if c.port_open(cfg.get('BRIDGE_PORT', '8080')):
                 # Port in use, but no bridge process found (no /proc, e.g. macOS): never restart blindly.
-                say('new bridge binary set in config.env (%s); the bridge process cannot be identified on this '
-                    'system, so it is used from the next bridge start' % target)
-                status('done', 'pending next start')
-                return 0
-            if c.store_paired(cfg.get('STORE_DIR', '')):
-                r = c.start_bridge(cfg, wait=30)
-                say('bridge was not running; started with the new binary: %s' % r)
-            else:
+                say('the bridge process cannot be identified on this system; to switch: `whatsapp-ctl stop`, '
+                    'then `whatsapp-ctl upgrade-bridge` (starts the new binary, falls back to the old one)')
+                status('failed', 'bridge process not identifiable; stop it, then upgrade-bridge', no_auto=True)
+                return 1
+            if not c.store_paired(cfg.get('STORE_DIR', '')):
+                _set_bridge_bin(target)  # not paired: there is no working bridge to lose
                 say('new bridge binary ready (%s); it is used when WhatsApp is paired' % target)
-            status('done', target)
-            return 0
+                status('done', target)
+                return 0
+            say('the bridge is not running; starting the new binary (back to the previous one if it fails) ...')
+            code = start_new_or_fallback(cfg, target, say)
+            if code == 0:
+                status('done', target)
+            else:
+                status('failed', 'the new binary did not start; previous binary started again (see ctl.log)',
+                       no_auto=True)
+            return code
         if not st['outdated']:
-            _set_bridge_bin(target)
+            _set_bridge_bin(target)  # it runs and was found by its binary: it works
             status('done', target)
             say('bridge: up to date (running %s)' % target)
             return 0
         if not c.store_paired(cfg.get('STORE_DIR', '')):
-            _set_bridge_bin(target)  # pairing in progress: never interrupt it; the next start uses the new binary
-            say('the bridge is waiting for the pairing scan; the new binary is used from its next start')
-            status('done', 'pending next start')
+            # Pairing in progress: never interrupt it. After pairing the next session start switches the bridge.
+            say('the bridge is waiting for the pairing scan; the switch to the new binary happens after pairing')
+            status('done', 'pending: after pairing')
             return 0
         port = cfg.get('BRIDGE_PORT', '8080')
         if not c.port_open(port) and not stuck_bridge_pids(cfg):
@@ -1030,11 +1121,16 @@ def upgrade_bridge(pdata, auto, say):
         if not c.port_open(port):
             stuck = stuck_bridge_pids(cfg)
             if stuck and not auto:
-                _set_bridge_bin(target)
-                say('the old bridge hangs without its REST API; restarting it with the new binary')
-                r = restart_bridge(c.load_config(), stuck)
-                say('bridge: %s' % r)
-                return 0 if r.startswith(('started', 'running')) else 1
+                say('the old bridge hangs without its REST API; stopping it and starting the new binary')
+                for pid in stuck:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+                if wait_exit(stuck, 20):
+                    say('the hung bridge did not exit within 20 s; nothing switched')
+                    return 1
+                return start_new_or_fallback(c.load_config(), target, say)
             say('the bridge is starting (REST port not open yet); run `whatsapp-ctl upgrade-bridge` again in a '
                 'minute')
             status('failed', 'bridge not listening yet; retried at the next session start')
@@ -1061,10 +1157,13 @@ def upgrade_bridge(pdata, auto, say):
             say('the bridge has had open connections for 60 s (another client keeping a connection?); switching '
                 'anyway')
         old_pids = [p for p, _b in st['outdated']]
-        old_bin = next((b for _p, b in st['outdated'] if os.path.isfile(b)), cfg.get('BRIDGE_BIN', ''))
+        # The fallback is the binary that runs now (it works); config.env normally names it already.
+        running_bin = next((b for _p, b in st['outdated'] if os.path.isfile(b)), None)
+        if running_bin and os.path.realpath(cfg.get('BRIDGE_BIN') or '/nonexistent') != running_bin:
+            cfg = _set_bridge_bin(running_bin)
         status('switching', target)
         say('switching the bridge to the new binary (sending pauses for a few seconds, no re-pairing) ...')
-        code = switch_bridge(cfg, old_pids, old_bin, target, say)
+        code = switch_bridge(cfg, old_pids, target, say)
         if code == 0:
             status('done', target)
         else:
@@ -1115,10 +1214,15 @@ def cmd_upgrade_bridge(a):
         out('ERROR: unknown plugin data directory. Pass --plugin-data "<${CLAUDE_PLUGIN_DATA} of the plugin>".')
         return 2
     code = upgrade_bridge(pdata, False, out)
-    if code == 0:
-        cfg = c.load_config()
-        h = c.bridge_health(cfg) if c.port_open(cfg.get('BRIDGE_PORT', '8080')) else {'ok': False}
-        out('WhatsApp:', 'connected' if h['ok'] else 'not connected yet (check `whatsapp-ctl status` in a moment)')
+    cfg = c.load_config()
+    if code == 0 and cfg.get('MODE') == 'managed' and c.store_paired(cfg.get('STORE_DIR', '')):
+        # Success only when the bridge really runs and answers its REST API.
+        h = c.bridge_health(cfg) if c.port_open(cfg.get('BRIDGE_PORT', '8080')) else {'ok': False, 'http': None}
+        if h.get('http') != 200:
+            out('ERROR: the bridge does not answer its REST API (%s). Run `whatsapp-ctl status` and show it to the '
+                'user.' % (h.get('error') or 'HTTP %s' % h.get('http')))
+            return 1
+        out('WhatsApp:', 'connected' if h['ok'] else 'bridge answers, WhatsApp not connected yet')
     return code
 
 
