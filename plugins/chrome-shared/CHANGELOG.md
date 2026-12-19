@@ -28,7 +28,8 @@ update since then was installed, found "broken" and deleted again ("update to X 
   start, without network or npm.
 - **Mux daemon**: an engine that exits before answering `initialize` fails the waiting calls at once
   with its exit code and error line (was: "Engine initialize timeout" after 30 s); a daemon started
-  with the old fixed path under `engine/current/` uses `engine/current/entry` when it exists.
+  with the old fixed path under `engine/current/` uses `engine/current/entry` when it exists, and
+  links `entry` itself when `engine/current` was switched back by hand to an engine without it.
 - **Tool list cache**: the daemon tags `tools/list` results with the version of the engine that
   answered (`_meta["chrome-shared/engineVersion"]`), and the stub caches the list only when that is
   the version in `engine/current`. Right after a switch the daemon may still run the previous

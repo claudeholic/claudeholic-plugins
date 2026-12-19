@@ -16,6 +16,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { ensureCurrentEntry } from '../lib/cs-engine.mjs';
 
 const CACHE_DIR = path.join(process.env.HOME, '.cache', 'chrome-shared');
 const SOCKET_PATH = path.join(CACHE_DIR, 'mux.sock');
@@ -172,6 +173,15 @@ let stubIdCounter = 0;
 function startEngine() {
   if (child) return;
 
+  // engine/current switched by hand to an engine installed by an older plugin
+  // (no entry link yet): link it now, no network involved.
+  if (engineEntry === STABLE_ENTRY && !fs.existsSync(STABLE_ENTRY)) {
+    try {
+      log(`engine/current has no entry link: ${ensureCurrentEntry(path.dirname(CURRENT_DIR))}`);
+    } catch (err) {
+      log('cannot link engine/current/entry:', err.message);
+    }
+  }
   const entry = preferStableEntry(engineEntry);
   if (entry !== engineEntry && !loggedStableEntry) {
     log(`using stable entry ${entry} instead of ${engineEntry}`);

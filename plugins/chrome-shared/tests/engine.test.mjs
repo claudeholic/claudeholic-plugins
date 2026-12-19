@@ -601,6 +601,20 @@ test('mux daemon started with the old fixed path uses engine/current/entry when 
   } finally { if (d) await stopDaemon(d); m.done(); }
 });
 
+test('mux daemon: engine/current switched back by hand to an engine without entry link gets it on the next start', async () => {
+  const m = muxSandbox();
+  let d;
+  try {
+    writeFake(path.join(m.engine, '1.12.0'), { layout: 'old', version: '1.12.0' });
+    fs.symlinkSync('1.12.0', path.join(m.engine, 'current'));
+    d = await startDaemon(m, path.join(m.engine, 'current', 'entry'));
+    const r = await askDaemon(m.sock, call(10), 10_000);
+    assert.equal(r.result?.content?.[0]?.text, 'fake 1.12.0 list_pages', JSON.stringify(r));
+    assert.match(fs.readFileSync(path.join(m.cache, 'mux.log'), 'utf8'), /engine\/current has no entry link: linked/);
+    assert.ok(fs.lstatSync(path.join(m.engine, '1.12.0', ENTRY_LINK)).isSymbolicLink());
+  } finally { if (d) await stopDaemon(d); m.done(); }
+});
+
 // Start a stub (a session) in the sandbox, do initialize + tools/list, end the session.
 async function stubToolsList(m) {
   const p = spawn(process.execPath, [MUX_STUB, path.join(m.engine, 'current', 'entry'), '--browserUrl=http://127.0.0.1:1'],
