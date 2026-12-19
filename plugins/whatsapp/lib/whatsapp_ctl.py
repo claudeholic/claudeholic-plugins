@@ -231,10 +231,7 @@ def restart_bridge(cfg, pids, wait_exit=20):
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-    deadline = time.time() + wait_exit
-    while time.time() < deadline and any(os.path.exists('/proc/%d' % p) and not _zombie(p) for p in pids):
-        time.sleep(0.25)
-    left = [p for p in pids if os.path.exists('/proc/%d' % p) and not _zombie(p)]
+    left = bridge_gone(cfg, pids, wait_exit)
     if left:
         return 'old bridge %s did not exit within %d s after SIGTERM; not started again' % (left, wait_exit)
     c.log('ctl', 'restarted hung bridge', pids)
@@ -764,9 +761,51 @@ def start_current_binary(cfg, a):
 def wait_exit(pids, timeout):
     """Wait until the processes have exited; returns the ones still alive after `timeout` seconds."""
     deadline = time.time() + timeout
-    while time.time() < deadline and any(os.path.exists('/proc/%d' % p) and not _zombie(p) for p in pids):
+    while time.time() < deadline and any(_alive(p) for p in pids):
         time.sleep(0.2)
-    return [p for p in pids if os.path.exists('/proc/%d' % p) and not _zombie(p)]
+    return [p for p in pids if _alive(p)]
+
+
+def _alive(pid):
+    """True while any thread of the process still exists. A multi-threaded process (the Go bridge) whose main
+    thread has exited shows the leader as a zombie while other threads are still tearing down - and they still
+    hold its sockets and the bridge lock (0.3.2 took such a bridge for gone and found its port still open)."""
+    if not os.path.exists('/proc/%d' % pid):
+        return False
+    if not _zombie(pid):
+        return True
+    try:
+        return len(os.listdir('/proc/%d/task' % pid)) > 1
+    except OSError:
+        return os.path.exists('/proc/%d' % pid)  # unreadable while it tears down: not gone yet
+
+
+def bridge_gone(cfg, pids, timeout):
+    """Wait until the stopped bridge processes are gone for good. The criterion is what the next start needs:
+    the REST port closed and <state>/bridge.lock free - the lock is released only when the last thread of the
+    process has closed its descriptors. The /proc state (wait_exit) is only a hint: reading it while a process
+    tears down can give transient answers. Returns the pids still holding the bridge ([] = gone)."""
+    left = wait_exit(pids, timeout)
+    if wait_bridge_released(cfg, 10 if not left else 1):
+        return []
+    return left or pids
+
+
+def wait_bridge_released(cfg, timeout):
+    """After the bridge processes have exited: wait until the REST port is closed and <state>/bridge.lock is
+    free (the bridge holds it for its whole life), i.e. nothing of the stopped bridge is left and the next start
+    will really start a process. True when both are released within `timeout` seconds."""
+    port = cfg.get('BRIDGE_PORT', '8080')
+    deadline = time.time() + timeout
+    while True:
+        if not c.port_open(port):
+            probe = c.Lock(os.path.join(c.state_dir(), 'bridge.lock'))
+            if probe.acquire():
+                probe.release()
+                return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 def cmd_start(a):
@@ -806,7 +845,7 @@ def cmd_stop(a):
     out('sent SIGTERM to', pids, '- waiting for the bridge to exit ...')
     # Wait for the exit: the bridge keeps its port open while it disconnects from WhatsApp, and a `start`
     # right after an unfinished stop saw the open port, said "running" and left no bridge once it exited.
-    left = wait_exit(pids, 30)
+    left = bridge_gone(cfg, pids, 30)
     if left:
         out('the bridge %s is still running 30 s after SIGTERM; check `whatsapp-ctl status` again in a moment'
             % left)
@@ -947,9 +986,21 @@ def try_binary(cfg, new_bin):
     running the previous binary. Returns (result, detail): 'ok'; 'failed' = the new binary ran and did not
     come up (stopped again); 'busy' = another process started the bridge first (nothing was tried)."""
     trial = dict(cfg, BRIDGE_BIN=new_bin)
-    st = c.start_bridge(trial, wait=1)
-    if st in ('running', 'already-starting-or-running'):
-        return 'busy', st
+    deadline = time.time() + 15
+    while True:
+        st = c.start_bridge(trial, wait=1)
+        if st not in ('running', 'already-starting-or-running'):
+            break
+        # Port open or lock held: "busy" only when a bridge process really runs (started by another process);
+        # otherwise it is what is left of the bridge stopped a moment ago - wait until it is released.
+        others = sorted(set(plugin_bridge_pids(c.load_config()) + plugin_bridge_pids(trial)))
+        if others:
+            c.log('ctl', 'trial start of', new_bin, 'found the bridge already started:', st,
+                  ['%d %s' % (p, running_binary(p)) for p in others])
+            return 'busy', '%s (pid %s)' % (st, ' '.join(map(str, others)))
+        if time.time() >= deadline:
+            return 'busy', '%s, but no bridge process found for 15 s' % st
+        wait_bridge_released(trial, 2)
     ok, detail = _wait_new_bridge(trial, new_bin, st, 120)
     if ok:
         _set_bridge_bin(new_bin)
@@ -966,7 +1017,7 @@ def try_binary(cfg, new_bin):
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-    left = wait_exit(pids, 30)
+    left = bridge_gone(trial, pids, 30)
     if left:
         return 'failed', '%s; it does not exit (pid %s)' % (detail, ' '.join(map(str, left)))
     return 'failed', detail
@@ -994,6 +1045,17 @@ def _fallback(new_bin, detail, say):
             'to the user')
 
 
+def _after_busy(detail, say):
+    """try_binary found a bridge started by another process (from config.env = the previous binary). Never
+    leave it at that without checking: if no bridge process runs after all, start the previous binary."""
+    if plugin_bridge_pids(c.load_config()) and c.wait_port(c.load_config().get('BRIDGE_PORT', '8080'), 60):
+        say('another process started the bridge (previous binary) at the same moment (%s); the new binary was '
+            'not tried - run `whatsapp-ctl upgrade-bridge` again' % detail)
+        return
+    say('the new binary was not started (%s) and no bridge runs - starting the previous binary' % detail)
+    start_previous(say)
+
+
 def start_new_or_fallback(cfg, new_bin, say):
     """No bridge runs: start `new_bin`; if it does not come up, start the previous binary again.
     Returns 0 only when the new binary runs and its REST API listens."""
@@ -1002,8 +1064,7 @@ def start_new_or_fallback(cfg, new_bin, say):
         say('bridge: started with the new binary (%s), REST API listening' % detail)
         return 0
     if res == 'busy':
-        say('another process started the bridge (previous binary) at the same moment; the new binary was not '
-            'tried - run `whatsapp-ctl upgrade-bridge` again')
+        _after_busy(detail, say)
         return 1
     _fallback(new_bin, detail, say)
     return 1
@@ -1023,17 +1084,22 @@ def switch_bridge(cfg, old_pids, new_bin, say):
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
-        left = wait_exit(old_pids, 30)
+        left = bridge_gone(cfg, old_pids, 30)
         if left:
-            say('the old bridge %s did not exit within 30 s after SIGTERM; it keeps running (nothing switched)'
-                % left)
+            if plugin_bridge_pids(cfg) and c.port_open(port):
+                say('the old bridge %s did not exit within 30 s after SIGTERM; it keeps running (nothing switched)'
+                    % left)
+            else:
+                say('the old bridge %s did not release its port / lock within 30 s after SIGTERM and does not '
+                    'answer; starting the previous binary (nothing switched)' % left)
+                start_previous(say)
             return 1
         res, detail = try_binary(cfg, new_bin)
         if res == 'ok':
             say('bridge: switched to the new binary (%s), REST API listening' % detail)
             return 0
         if res == 'busy':
-            say('another process started the bridge again (previous binary) during the switch; not switched')
+            _after_busy(detail, say)
             return 1
         _fallback(new_bin, detail, say)
         return 1
@@ -1127,7 +1193,7 @@ def upgrade_bridge(pdata, auto, say):
                         os.kill(pid, signal.SIGTERM)
                     except OSError:
                         pass
-                if wait_exit(stuck, 20):
+                if bridge_gone(cfg, stuck, 20):
                     say('the hung bridge did not exit within 20 s; nothing switched')
                     return 1
                 return start_new_or_fallback(c.load_config(), target, say)
@@ -1213,7 +1279,10 @@ def cmd_upgrade_bridge(a):
     if not pdata:
         out('ERROR: unknown plugin data directory. Pass --plugin-data "<${CLAUDE_PLUGIN_DATA} of the plugin>".')
         return 2
-    code = upgrade_bridge(pdata, False, out)
+    def say(*parts):
+        out(*parts)
+        c.log('ctl', 'upgrade-bridge:', *parts)  # the user's command leaves the same trail as the automatic one
+    code = upgrade_bridge(pdata, False, say)
     cfg = c.load_config()
     if code == 0 and cfg.get('MODE') == 'managed' and c.store_paired(cfg.get('STORE_DIR', '')):
         # Success only when the bridge really runs and answers its REST API.

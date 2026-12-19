@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.3 - 2026-12-19
+
+Fix from the 0.3.2 review: a switch of a running bridge could end with no bridge.
+
+- Right after the old bridge had been stopped, 0.3.2 sometimes still found its REST port open (the process
+  was counted as gone while it was still tearing down: a multi-threaded process shows its main thread as a
+  zombie while other threads still hold the sockets and the bridge lock), took that for "another process
+  started the bridge", started nothing and said so - wrongly. Now a process counts as gone only when all its
+  threads are, the plugin then waits until the port is closed and the bridge lock is free before starting
+  the new binary (port and lock are the criterion; the /proc state is only a hint), "busy" is accepted only
+  when a bridge process really runs, and if none runs the previous binary is started. `whatsapp-ctl stop`
+  waits the same way. `upgrade-bridge` also writes its messages to `ctl.log`.
+
 ## 0.3.2 - 2026-12-19
 
 Fix from the 0.3.1 review: a new bridge binary is never started without a way back.

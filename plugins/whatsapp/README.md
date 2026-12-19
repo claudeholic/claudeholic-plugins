@@ -83,6 +83,10 @@ process running any other binary is outdated (`whatsapp-ctl status`: `bridge bin
   `/api/health` (HTTP 200).
 - State: `~/.cache/whatsapp-plugin/bridge-upgrade.json` (shown by `status`), lock `bridge-upgrade.lock`
   (held while an upgrade runs; the group tools use it to say "being updated, wait").
+- Stopping a bridge (`stop`, switch, rollback) waits until every thread of the process has exited, its
+  REST port is closed and `bridge.lock` is free (0.3.3); only then the next binary is started. A start that
+  finds the port or the lock taken counts as "another process started the bridge" only when a bridge
+  process really runs; otherwise it waits, and if no bridge runs in the end the previous binary is started.
 - `whatsapp-ctl stop` waits for the bridge to exit (up to 30 s). Before 0.3.1 it returned at once, and a
   `start` right after it saw the still open port of the exiting bridge, said "running" and left no bridge.
 - Version hand-over: the first call of a new tool right after an update could reach the previous
